@@ -23,6 +23,7 @@ public final class SimplexRevisadoSolver {
         private final Relation relation;
         private final double rhs;
 
+        /** Crea una restricción y conserva una copia de sus coeficientes. */
         public Constraint(double[] coefficients, Relation relation, double rhs) {
             if (coefficients == null) {
                 throw new IllegalArgumentException("Los coeficientes de la restricción no pueden ser nulos.");
@@ -30,6 +31,21 @@ public final class SimplexRevisadoSolver {
             this.coefficients = coefficients.clone();
             this.relation = relation;
             this.rhs = rhs;
+        }
+
+        /** Devuelve una copia de los coeficientes de las variables. */
+        public double[] getCoefficients() {
+            return coefficients.clone();
+        }
+
+        /** Devuelve el operador de la restricción: <=, >= o =. */
+        public Relation getRelation() {
+            return relation;
+        }
+
+        /** Devuelve el lado derecho de la restricción. */
+        public double getRhs() {
+            return rhs;
         }
     }
 
@@ -40,45 +56,124 @@ public final class SimplexRevisadoSolver {
         private final double objectiveValue;
         private final boolean multipleOptima;
         private final boolean degenerate;
+        private final Sensitivity sensitivity;
 
+        /** Construye internamente el resultado completo del problema resuelto. */
         private Result(Status status, double[] variableValues, double[] constraintSlacks,
-                double objectiveValue, boolean multipleOptima, boolean degenerate) {
+                double objectiveValue, boolean multipleOptima, boolean degenerate, Sensitivity sensitivity) {
             this.status = status;
             this.variableValues = variableValues;
             this.constraintSlacks = constraintSlacks;
             this.objectiveValue = objectiveValue;
             this.multipleOptima = multipleOptima;
             this.degenerate = degenerate;
+            this.sensitivity = sensitivity;
         }
 
+        /** Indica si la solución es óptima, infactible o no acotada. */
         public Status getStatus() {
             return status;
         }
 
+        /** Devuelve los valores óptimos de las variables de decisión. */
         public double[] getVariableValues() {
             return variableValues.clone();
         }
 
+        /** Devuelve las holguras o excesos calculados para cada restricción. */
         public double[] getConstraintSlacks() {
             return constraintSlacks.clone();
         }
 
+        /** Devuelve el valor obtenido al evaluar la función objetivo. */
         public double getObjectiveValue() {
             return objectiveValue;
         }
 
+        /** Indica si el problema admite soluciones óptimas alternativas. */
         public boolean hasMultipleOptima() {
             return multipleOptima;
         }
 
+        /** Indica si la solución óptima presenta una variable básica igual a cero. */
         public boolean isDegenerate() {
             return degenerate;
         }
+
+        /** Devuelve la información de análisis de sensibilidad. */
+        public Sensitivity getSensitivity() {
+            return sensitivity;
+        }
     }
 
+    public static final class Sensitivity {
+        private final boolean available;
+        private final String message;
+        private final double[] shadowPrices;
+        private final double[] reducedCosts;
+        private final double[][] objectiveCoefficientRanges;
+        private final double[][] rhsRanges;
+
+        /** Construye el reporte de precios sombra, costos reducidos y rangos válidos. */
+        private Sensitivity(boolean available, String message, double[] shadowPrices, double[] reducedCosts,
+                double[][] objectiveCoefficientRanges, double[][] rhsRanges) {
+            this.available = available;
+            this.message = message;
+            this.shadowPrices = shadowPrices.clone();
+            this.reducedCosts = reducedCosts.clone();
+            this.objectiveCoefficientRanges = copyRanges(objectiveCoefficientRanges);
+            this.rhsRanges = copyRanges(rhsRanges);
+        }
+
+        /** Indica si fue posible calcular la sensibilidad de forma confiable. */
+        public boolean isAvailable() {
+            return available;
+        }
+
+        /** Describe cómo interpretar la información de sensibilidad disponible. */
+        public String getMessage() {
+            return message;
+        }
+
+        /** Devuelve los precios sombra asociados a las restricciones. */
+        public double[] getShadowPrices() {
+            return shadowPrices.clone();
+        }
+
+        /** Devuelve el costo reducido de cada variable de decisión. */
+        public double[] getReducedCosts() {
+            return reducedCosts.clone();
+        }
+
+        /** Devuelve los intervalos válidos de los coeficientes objetivo. */
+        public double[][] getObjectiveCoefficientRanges() {
+            return copyRanges(objectiveCoefficientRanges);
+        }
+
+        /** Devuelve los intervalos válidos de los lados derechos. */
+        public double[][] getRhsRanges() {
+            return copyRanges(rhsRanges);
+        }
+
+        /** Realiza una copia profunda de una tabla bidimensional de rangos. */
+        private static double[][] copyRanges(double[][] ranges) {
+            double[][] copy = new double[ranges.length][];
+            for (int row = 0; row < ranges.length; row++) {
+                copy[row] = ranges[row].clone();
+            }
+            return copy;
+        }
+    }
+
+    /** Impide crear instancias: esta clase se utiliza mediante su API estática. */
     private SimplexRevisadoSolver() {
     }
 
+    /**
+     * Resuelve el problema de programación lineal.
+     * Normaliza las restricciones, ejecuta las fases I y II del simplex
+     * revisado y calcula los resultados y rangos de sensibilidad.
+     */
     public static Result solve(double[] objective, boolean maximize, List<Constraint> constraints) {
         validateInput(objective, constraints);
         int variableCount = objective.length;
@@ -132,7 +227,7 @@ public final class SimplexRevisadoSolver {
         }
         if (phaseOne.objectiveValue < -FEASIBILITY_EPSILON) {
             return new Result(Status.INFEASIBLE, new double[variableCount], new double[rowCount],
-                    Double.NaN, false, false);
+                    Double.NaN, false, false, null);
         }
 
         double[] phaseTwoCosts = new double[columns.size()];
@@ -142,7 +237,7 @@ public final class SimplexRevisadoSolver {
         Optimization phaseTwo = optimize(columns, rhs, phaseOne.basis, phaseTwoCosts, artificial, true);
         if (phaseTwo.status == Status.UNBOUNDED) {
             return new Result(Status.UNBOUNDED, new double[variableCount], new double[rowCount],
-                    Double.NaN, false, false);
+                    Double.NaN, false, false, null);
         }
 
         double[] values = new double[variableCount];
@@ -165,9 +260,137 @@ public final class SimplexRevisadoSolver {
 
         double objectiveValue = dot(objective, values);
         return new Result(Status.OPTIMAL, values, slacks, clean(objectiveValue),
-                phaseTwo.multipleOptima, phaseTwo.degenerate);
+                phaseTwo.multipleOptima, phaseTwo.degenerate,
+                calculateSensitivity(objective, maximize, constraints, columns, phaseTwo, artificial));
     }
 
+    /**
+     * Calcula precios sombra, costos reducidos y rangos de sensibilidad
+     * a partir de la base óptima obtenida por el simplex.
+     */
+    private static Sensitivity calculateSensitivity(double[] objective, boolean maximize,
+            List<Constraint> constraints, List<double[]> columns, Optimization optimum, boolean[] artificial) {
+        int variableCount = objective.length;
+        int rowCount = constraints.size();
+        double[] shadowPrices = new double[rowCount];
+        double[] reducedCosts = new double[variableCount];
+        double[][] objectiveRanges = new double[variableCount][2];
+        double[][] rhsRanges = new double[rowCount][2];
+        double objectiveSign = maximize ? 1 : -1;
+
+        for (double[] range : objectiveRanges) {
+            range[0] = Double.NaN;
+            range[1] = Double.NaN;
+        }
+        for (double[] range : rhsRanges) {
+            range[0] = Double.NaN;
+            range[1] = Double.NaN;
+        }
+
+        for (int row = 0; row < rowCount; row++) {
+            if (optimum.basis[row] < artificial.length && artificial[optimum.basis[row]]) {
+                return new Sensitivity(false,
+                        "La base óptima conserva una variable artificial; puede haber restricciones redundantes "
+                                + "y los rangos no son fiables.",
+                        shadowPrices, reducedCosts, objectiveRanges, rhsRanges);
+            }
+        }
+
+        double[] costs = new double[columns.size()];
+        for (int variable = 0; variable < variableCount; variable++) {
+            costs[variable] = objectiveSign * objective[variable];
+        }
+        double[][] basis = basisMatrix(columns, optimum.basis);
+        double[] basicCosts = new double[rowCount];
+        for (int row = 0; row < rowCount; row++) {
+            basicCosts[row] = costs[optimum.basis[row]];
+        }
+        double[] dual = solveLinearSystem(transpose(basis), basicCosts);
+        double[][] inverse = new double[rowCount][rowCount];
+        for (int column = 0; column < rowCount; column++) {
+            double[] unit = new double[rowCount];
+            unit[column] = 1;
+            double[] inverseColumn = solveLinearSystem(basis, unit);
+            for (int row = 0; row < rowCount; row++) {
+                inverse[row][column] = inverseColumn[row];
+            }
+        }
+
+        boolean[] isBasic = new boolean[columns.size()];
+        int[] basisPosition = new int[variableCount];
+        for (int row = 0; row < rowCount; row++) {
+            isBasic[optimum.basis[row]] = true;
+            if (optimum.basis[row] < variableCount) {
+                basisPosition[optimum.basis[row]] = row;
+            }
+        }
+
+        for (int row = 0; row < rowCount; row++) {
+            double rhsSign = constraints.get(row).rhs < 0 ? -1 : 1;
+            shadowPrices[row] = clean(objectiveSign * rhsSign * dual[row]);
+            double lowerDelta = Double.NEGATIVE_INFINITY;
+            double upperDelta = Double.POSITIVE_INFINITY;
+            for (int basicRow = 0; basicRow < rowCount; basicRow++) {
+                double change = inverse[basicRow][row] * rhsSign;
+                if (change > EPSILON) {
+                    lowerDelta = Math.max(lowerDelta, -optimum.basicValues[basicRow] / change);
+                } else if (change < -EPSILON) {
+                    upperDelta = Math.min(upperDelta, -optimum.basicValues[basicRow] / change);
+                }
+            }
+            rhsRanges[row][0] = cleanOrInfinity(constraints.get(row).rhs + lowerDelta);
+            rhsRanges[row][1] = cleanOrInfinity(constraints.get(row).rhs + upperDelta);
+        }
+
+        for (int variable = 0; variable < variableCount; variable++) {
+            double normalizedCost = costs[variable];
+            double lowerDelta = Double.NEGATIVE_INFINITY;
+            double upperDelta = Double.POSITIVE_INFINITY;
+            if (!isBasic[variable]) {
+                double reduced = normalizedCost - dot(dual, columns.get(variable));
+                upperDelta = -reduced;
+            } else {
+                int position = basisPosition[variable];
+                for (int column = 0; column < columns.size(); column++) {
+                    if (isBasic[column] || artificial[column]) {
+                        continue;
+                    }
+                    double[] enteringColumn = columns.get(column);
+                    double reduced = costs[column] - dot(dual, enteringColumn);
+                    double direction = 0;
+                    for (int row = 0; row < rowCount; row++) {
+                        direction += inverse[position][row] * enteringColumn[row];
+                    }
+                    if (direction > EPSILON) {
+                        lowerDelta = Math.max(lowerDelta, reduced / direction);
+                    } else if (direction < -EPSILON) {
+                        upperDelta = Math.min(upperDelta, reduced / direction);
+                    }
+                }
+            }
+
+            double low = normalizedCost + lowerDelta;
+            double high = normalizedCost + upperDelta;
+            if (objectiveSign < 0) {
+                objectiveRanges[variable][0] = cleanOrInfinity(-high);
+                objectiveRanges[variable][1] = cleanOrInfinity(-low);
+            } else {
+                objectiveRanges[variable][0] = cleanOrInfinity(low);
+                objectiveRanges[variable][1] = cleanOrInfinity(high);
+            }
+            reducedCosts[variable] = clean(objectiveSign
+                    * (normalizedCost - dot(dual, columns.get(variable))));
+        }
+
+        return new Sensitivity(true,
+                "Rangos válidos al variar un coeficiente o un lado derecho a la vez, manteniendo los demás fijos.",
+                shadowPrices, reducedCosts, objectiveRanges, rhsRanges);
+    }
+
+    /**
+     * Ejecuta una fase del algoritmo simplex revisado.
+     * En cada iteración actualiza la base mediante el costo reducido y la prueba de razón.
+     */
     private static Optimization optimize(List<double[]> columns, double[] rhs, int[] startingBasis,
             double[] costs, boolean[] artificial, boolean phaseTwo) {
         int rowCount = rhs.length;
@@ -252,6 +475,7 @@ public final class SimplexRevisadoSolver {
         throw new IllegalStateException("El simplex excedió el límite de iteraciones.");
     }
 
+    /** Valida que el objetivo y todas las restricciones sean consistentes y estén definidos. */
     private static void validateInput(double[] objective, List<Constraint> constraints) {
         if (objective == null || objective.length == 0) {
             throw new IllegalArgumentException("Debe ingresar al menos una variable.");
@@ -276,12 +500,14 @@ public final class SimplexRevisadoSolver {
         }
     }
 
+    /** Lanza una excepción si un valor numérico no es finito. */
     private static void requireFinite(double value, String message) {
         if (Double.isNaN(value) || Double.isInfinite(value)) {
             throw new IllegalArgumentException(message);
         }
     }
 
+    /** Invierte el sentido de una relación al normalizar restricciones con lado derecho negativo. */
     private static Relation reverse(Relation relation) {
         if (relation == Relation.LESS_OR_EQUAL) {
             return Relation.GREATER_OR_EQUAL;
@@ -292,6 +518,7 @@ public final class SimplexRevisadoSolver {
         return Relation.EQUAL;
     }
 
+    /** Agrega una variable auxiliar o artificial como columna unitaria de la matriz. */
     private static int addUnitColumn(List<double[]> columns, List<Boolean> artificialColumns,
             int row, double value, boolean artificial) {
         double[] column = new double[columns.get(0).length];
@@ -301,6 +528,7 @@ public final class SimplexRevisadoSolver {
         return columns.size() - 1;
     }
 
+    /** Construye la matriz formada únicamente por las columnas que están en la base actual. */
     private static double[][] basisMatrix(List<double[]> columns, int[] basis) {
         double[][] matrix = new double[basis.length][basis.length];
         for (int column = 0; column < basis.length; column++) {
@@ -312,6 +540,10 @@ public final class SimplexRevisadoSolver {
         return matrix;
     }
 
+    /**
+     * Resuelve un sistema lineal cuadrado mediante eliminación de Gauss-Jordan
+     * con pivoteo parcial por magnitud.
+     */
     private static double[] solveLinearSystem(double[][] matrix, double[] values) {
         int size = values.length;
         double[][] augmented = new double[size][size + 1];
@@ -356,6 +588,7 @@ public final class SimplexRevisadoSolver {
         return solution;
     }
 
+    /** Obtiene la matriz traspuesta sin modificar la matriz original. */
     private static double[][] transpose(double[][] matrix) {
         double[][] transposed = new double[matrix.length][matrix.length];
         for (int row = 0; row < matrix.length; row++) {
@@ -366,6 +599,7 @@ public final class SimplexRevisadoSolver {
         return transposed;
     }
 
+    /** Calcula el producto punto de dos vectores numéricos. */
     private static double dot(double[] left, double[] right) {
         double value = 0;
         for (int index = 0; index < left.length; index++) {
@@ -374,10 +608,17 @@ public final class SimplexRevisadoSolver {
         return value;
     }
 
+    /** Convierte valores cercanos a cero en cero exacto para limpiar errores numéricos. */
     private static double clean(double value) {
         return Math.abs(value) <= EPSILON ? 0 : value;
     }
 
+    /** Limpia un valor numérico sin alterar los límites infinitos usados en los rangos. */
+    private static double cleanOrInfinity(double value) {
+        return Double.isInfinite(value) ? value : clean(value);
+    }
+
+    /** Guarda el estado interno de una iteración de optimización del simplex. */
     private static final class Optimization {
         private final Status status;
         private final int[] basis;
@@ -386,6 +627,7 @@ public final class SimplexRevisadoSolver {
         private final boolean multipleOptima;
         private final boolean degenerate;
 
+        /** Crea el estado de una fase simplex con su base y valores asociados. */
         private Optimization(Status status, int[] basis, double[] basicValues, double objectiveValue,
                 boolean multipleOptima, boolean degenerate) {
             this.status = status;

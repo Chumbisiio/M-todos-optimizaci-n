@@ -7,12 +7,17 @@ import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JFrame;
-import javax.swing.JOptionPane;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
@@ -20,14 +25,16 @@ import javax.swing.JTable;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
 public class SimplexRevisadoApp {
     private static final Color NAVY = new Color(28, 48, 74);
-    private static final Color BLUE = new Color(43, 105, 173);
-    private static final Color PALE_BLUE = new Color(235, 243, 251);
-    private static final Color MUTED = new Color(102, 116, 132);
-    private static final Color BORDER = new Color(220, 227, 234);
+    private static final Color BLUE = new Color(35, 111, 190);
+    private static final Color PALE_BLUE = new Color(232, 242, 253);
+    private static final Color MUTED = new Color(78, 96, 116);
+    private static final Color BORDER = new Color(205, 217, 230);
+    private int variableCount = 2;
 
     private final DefaultTableModel constraintsModel = new DefaultTableModel(
             new Object[][] {
@@ -36,6 +43,7 @@ public class SimplexRevisadoApp {
                 {"0", "1", "<=", "40"}
             },
             new Object[] {"x1", "x2", "Relación", "Lado derecho"}) {
+        /** Mantiene todas las celdas de restricciones como texto editable. */
         @Override
         public Class<?> getColumnClass(int columnIndex) {
             return String.class;
@@ -43,9 +51,13 @@ public class SimplexRevisadoApp {
     };
 
     private final JTable constraintsTable = new JTable(constraintsModel);
+    private JScrollPane constraintsScroll;
+    private final JLabel constraintsCountLabel = new JLabel("Restricciones (3)");
     private final JLabel statusLabel = new JLabel(" Por: Juan Esteban Agudelo, Jerónimo Betancur, Juan Manuel Ocpampo ");
     private final JComboBox<String> objectiveType = new JComboBox<>(new String[] {"Maximizar", "Minimizar"});
     private final javax.swing.JTextField objectiveCoefficients = textField("50, 80");
+    private final JLabel variableCountLabel = new JLabel("n = 2 (x ≥ 0)");
+    private final JButton removeVariableButton = new JButton("− Variable");
     private final JLabel stateValue = new JLabel("Sin resolver");
     private final JLabel objectiveValue = new JLabel("—");
     private final JLabel variablesValue = new JLabel("x1: —     x2: —");
@@ -53,27 +65,56 @@ public class SimplexRevisadoApp {
             "<html><div style='text-align:center'>La solución óptima y las holguras o excesos<br>"
                     + "de cada restricción aparecerán en esta sección.</div></html>",
             SwingConstants.CENTER);
+    private final JPanel graphTab = new JPanel(new BorderLayout());
+    private final JPanel sensitivityTab = new JPanel(new BorderLayout());
+    private double[] lastObjective;
+    private List<SimplexRevisadoSolver.Constraint> lastConstraints;
 
+    /** Inicia la interfaz gráfica Swing desde el hilo de eventos correspondiente. */
     public static void main(String[] args) {
-        SwingUtilities.invokeLater(() -> new SimplexRevisadoApp().show());
+        SwingUtilities.invokeLater(() -> {
+            configureLookAndFeel();
+            configureFonts();
+            new SimplexRevisadoApp().show();
+        });
     }
 
-    private void show() {
+    /** Carga el estilo del sistema antes de crear los componentes. */
+    private static void configureLookAndFeel() {
         try {
             UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
         } catch (Exception exception) {
             throw new IllegalStateException("No se pudo cargar el estilo del sistema.", exception);
         }
+    }
 
+    /** Aumenta el tamaño base para que controles, tablas y pestañas sean legibles. */
+    private static void configureFonts() {
+        Font regular = new Font("SansSerif", Font.PLAIN, 14);
+        Font bold = new Font("SansSerif", Font.BOLD, 14);
+        UIManager.put("Label.font", regular);
+        UIManager.put("Button.font", bold);
+        UIManager.put("TextField.font", regular);
+        UIManager.put("ComboBox.font", regular);
+        UIManager.put("Table.font", regular);
+        UIManager.put("TableHeader.font", bold);
+        UIManager.put("TabbedPane.font", bold);
+        UIManager.put("OptionPane.messageFont", regular);
+        UIManager.put("OptionPane.buttonFont", bold);
+    }
+
+    /** Abre la ventana principal. */
+    private void show() {
         JFrame frame = new JFrame("Simplex Revisado | Programación Lineal");
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setMinimumSize(new Dimension(1000, 680));
+        frame.setMinimumSize(new Dimension(1200, 780));
         frame.setContentPane(buildContent());
         frame.pack();
         frame.setLocationRelativeTo(null);
         frame.setVisible(true);
     }
 
+    /** Construye la composición general: encabezado, área de trabajo y barra de estado. */
     private JPanel buildContent() {
         JPanel content = new JPanel(new BorderLayout());
         content.setBackground(Color.WHITE);
@@ -81,7 +122,7 @@ public class SimplexRevisadoApp {
 
         JPanel workspace = new JPanel(new BorderLayout(16, 0));
         workspace.setBackground(new Color(246, 248, 251));
-        workspace.setBorder(BorderFactory.createEmptyBorder(18, 20, 12, 20));
+        workspace.setBorder(BorderFactory.createEmptyBorder(20, 22, 14, 22));
         workspace.add(buildModelPanel(), BorderLayout.WEST);
         workspace.add(buildResultsPanel(), BorderLayout.CENTER);
 
@@ -92,6 +133,7 @@ public class SimplexRevisadoApp {
         return content;
     }
 
+    /** Crea la barra superior con el nombre de la aplicación. */
     private JPanel buildHeader() {
         JPanel header = new JPanel(new BorderLayout());
         header.setBackground(NAVY);
@@ -104,9 +146,10 @@ public class SimplexRevisadoApp {
         return header;
     }
 
+    /** Construye el formulario para ingresar objetivo, coeficientes y restricciones. */
     private JPanel buildModelPanel() {
         JPanel panel = cardPanel();
-        panel.setPreferredSize(new Dimension(430, 0));
+        panel.setPreferredSize(new Dimension(450, 0));
         panel.setLayout(new BorderLayout(0, 12));
         panel.add(sectionHeading("Problema", "Ingresar datos"), BorderLayout.NORTH);
 
@@ -119,37 +162,69 @@ public class SimplexRevisadoApp {
 
         addFormRow(form, c, 0, "Objetivo", objectiveType);
         addFormRow(form, c, 1, "Coeficientes de Z", objectiveCoefficients);
-        addFormRow(form, c, 2, "Variables", new JLabel("x1, x2  (no negativas)"));
+        objectiveCoefficients.setToolTipText("Ingrese c1, ..., cn en el orden x1, ..., xn.");
+        JPanel variableControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        variableControls.setOpaque(false);
+        JButton addVariableButton = new JButton("+ Variable");
+        addVariableButton.setBackground(PALE_BLUE);
+        addVariableButton.setForeground(BLUE);
+        addVariableButton.setFocusPainted(false);
+        addVariableButton.addActionListener(event -> updateVariableCount(variableCount + 1));
+        removeVariableButton.setForeground(new Color(153, 71, 53));
+        removeVariableButton.setFocusPainted(false);
+        removeVariableButton.setEnabled(false);
+        removeVariableButton.addActionListener(event -> updateVariableCount(variableCount - 1));
+        variableCountLabel.setForeground(MUTED);
+        variableControls.add(addVariableButton);
+        variableControls.add(removeVariableButton);
+        variableControls.add(variableCountLabel);
+        addFormRow(form, c, 2, "Variables", variableControls);
 
-        JLabel constraintsLabel = new JLabel("Restricciones");
-        constraintsLabel.setForeground(NAVY);
-        constraintsLabel.setFont(constraintsLabel.getFont().deriveFont(Font.BOLD, 13f));
+        constraintsCountLabel.setForeground(NAVY);
+        constraintsCountLabel.setFont(constraintsCountLabel.getFont().deriveFont(Font.BOLD, 13f));
         c.gridx = 0;
         c.gridy = 3;
         c.gridwidth = 2;
         c.insets = new Insets(14, 0, 4, 0);
-        form.add(constraintsLabel, c);
+        form.add(constraintsCountLabel, c);
 
         constraintsTable.setRowHeight(30);
         constraintsTable.setFillsViewportHeight(true);
         constraintsTable.setShowVerticalLines(false);
+        constraintsTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        constraintsTable.setSelectionBackground(PALE_BLUE);
+        constraintsTable.setSelectionForeground(NAVY);
         constraintsTable.getTableHeader().setReorderingAllowed(false);
-        constraintsTable.getColumnModel().getColumn(2).setCellEditor(
-                new javax.swing.DefaultCellEditor(new JComboBox<>(new String[] {"<=", ">=", "="})));
-        JScrollPane tableScroll = new JScrollPane(constraintsTable);
-        tableScroll.setPreferredSize(new Dimension(385, 150));
-        tableScroll.setBorder(BorderFactory.createLineBorder(BORDER));
+        constraintsTable.getTableHeader().setBackground(PALE_BLUE);
+        constraintsTable.getTableHeader().setForeground(NAVY);
+        configureConstraintColumns();
+        constraintsScroll = new JScrollPane(constraintsTable);
+        constraintsScroll.setBorder(BorderFactory.createLineBorder(BORDER));
+        constraintsScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+        constraintsScroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
+        updateConstraintsViewport();
         c.gridy = 4;
         c.insets = new Insets(0, 0, 2, 0);
-        form.add(tableScroll, c);
+        c.fill = GridBagConstraints.BOTH;
+        c.weighty = 1;
+        form.add(constraintsScroll, c);
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weighty = 0;
 
         JButton addConstraint = new JButton("+ Agregar restricción");
-        addConstraint.addActionListener(event -> constraintsModel.addRow(new Object[] {"", "", "<=", ""}));
+        addConstraint.setBackground(PALE_BLUE);
+        addConstraint.setForeground(BLUE);
+        addConstraint.setFocusPainted(false);
+        addConstraint.addActionListener(event -> addConstraint());
         JButton removeConstraint = new JButton("Quitar seleccionada");
+        removeConstraint.setForeground(new Color(153, 71, 53));
+        removeConstraint.setFocusPainted(false);
         removeConstraint.addActionListener(event -> {
             int row = constraintsTable.getSelectedRow();
             if (row >= 0) {
                 constraintsModel.removeRow(row);
+                updateConstraintCountLabel();
+                updateConstraintsViewport();
             }
         });
         JPanel rowActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
@@ -164,8 +239,8 @@ public class SimplexRevisadoApp {
 
         JButton solveButton = new JButton("Resolver modelo");
         solveButton.setBackground(BLUE);
-        solveButton.setForeground(Color.WHITE);
         solveButton.setFocusPainted(false);
+        solveButton.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
         solveButton.addActionListener(event -> solveProblem());
         c.gridx = 0;
         c.gridy = 7;
@@ -177,6 +252,7 @@ public class SimplexRevisadoApp {
         return panel;
     }
 
+    /** Crea el panel derecho que contiene resumen, gráfica y sensibilidad. */
     private JPanel buildResultsPanel() {
         JPanel panel = cardPanel();
         panel.setLayout(new BorderLayout(0, 12));
@@ -184,12 +260,15 @@ public class SimplexRevisadoApp {
 
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Resumen", buildSummaryTab());
-        tabs.addTab("Gráfica", buildPlaceholderTab("Región factible y vértices (disponible para dos variables)."));
-        tabs.addTab("Sensibilidad", buildPlaceholderTab("Precios sombra, costos reducidos y rangos."));
+        graphTab.add(buildPlaceholderTab("La región factible y los vértices aparecerán al resolver."), BorderLayout.CENTER);
+        sensitivityTab.add(buildPlaceholderTab("Los precios sombra y rangos aparecerán al resolver."), BorderLayout.CENTER);
+        tabs.addTab("Gráfica", graphTab);
+        tabs.addTab("Sensibilidad", sensitivityTab);
         panel.add(tabs, BorderLayout.CENTER);
         return panel;
     }
 
+    /** Construye las tarjetas que muestran estado, objetivo y variables óptimas. */
     private JPanel buildSummaryTab() {
         JPanel summary = new JPanel(new BorderLayout(0, 12));
         summary.setBackground(Color.WHITE);
@@ -207,6 +286,7 @@ public class SimplexRevisadoApp {
         return summary;
     }
 
+    /** Crea un mensaje centrado para una pestaña que todavía no tiene resultados. */
     private JPanel buildPlaceholderTab(String description) {
         JPanel placeholder = new JPanel(new BorderLayout());
         placeholder.setBackground(Color.WHITE);
@@ -219,16 +299,18 @@ public class SimplexRevisadoApp {
         return placeholder;
     }
 
+    /** Construye la barra inferior con los nombres de los autores y el estado. */
     private JPanel buildStatusBar() {
         JPanel bar = new JPanel(new BorderLayout());
         bar.setBackground(new Color(246, 248, 251));
         bar.setBorder(BorderFactory.createEmptyBorder(0, 22, 12, 22));
         statusLabel.setForeground(MUTED);
-        statusLabel.setFont(statusLabel.getFont().deriveFont(12f));
+        statusLabel.setFont(statusLabel.getFont().deriveFont(13f));
         bar.add(statusLabel, BorderLayout.WEST);
         return bar;
     }
 
+    /** Ubica una etiqueta y su campo correspondiente dentro de una fila del formulario. */
     private void addFormRow(JPanel form, GridBagConstraints c, int row, String label, Component field) {
         JLabel caption = new JLabel(label);
         caption.setForeground(MUTED);
@@ -244,6 +326,7 @@ public class SimplexRevisadoApp {
         form.add(field, c);
     }
 
+    /** Crea una tarjeta visual para presentar una métrica del resultado. */
     private void addMetric(JPanel panel, int row, String name, JLabel valueLabel) {
         GridBagConstraints c = new GridBagConstraints();
         c.gridx = row;
@@ -258,26 +341,28 @@ public class SimplexRevisadoApp {
         JLabel title = new JLabel(name);
         title.setForeground(MUTED);
         valueLabel.setForeground(NAVY);
-        valueLabel.setFont(valueLabel.getFont().deriveFont(Font.BOLD, 15f));
+        valueLabel.setFont(valueLabel.getFont().deriveFont(Font.BOLD, 17f));
         metric.add(title, BorderLayout.NORTH);
         metric.add(valueLabel, BorderLayout.CENTER);
         panel.add(metric, c);
     }
 
+    /** Genera el encabezado con título y subtítulo de una sección. */
     private JPanel sectionHeading(String title, String subtitle) {
         JPanel heading = new JPanel(new BorderLayout(0, 5));
         heading.setOpaque(false);
         JLabel titleLabel = new JLabel(title);
         titleLabel.setForeground(NAVY);
-        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 17f));
+        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 19f));
         JLabel subtitleLabel = new JLabel(subtitle);
         subtitleLabel.setForeground(MUTED);
-        subtitleLabel.setFont(subtitleLabel.getFont().deriveFont(12f));
+        subtitleLabel.setFont(subtitleLabel.getFont().deriveFont(14f));
         heading.add(titleLabel, BorderLayout.NORTH);
         heading.add(subtitleLabel, BorderLayout.SOUTH);
         return heading;
     }
 
+    /** Crea el contenedor visual reutilizable para las tarjetas de la interfaz. */
     private JPanel cardPanel() {
         JPanel panel = new JPanel();
         panel.setBackground(Color.WHITE);
@@ -287,23 +372,146 @@ public class SimplexRevisadoApp {
         return panel;
     }
 
+    /** Crea un campo de texto con el tamaño uniforme utilizado en el formulario. */
     private javax.swing.JTextField textField(String value) {
         javax.swing.JTextField field = new javax.swing.JTextField(value);
-        field.setPreferredSize(new Dimension(210, 30));
+        field.setPreferredSize(new Dimension(230, 36));
         return field;
     }
 
+    /** Agrega o quita la última variable conservando los coeficientes existentes. */
+    void updateVariableCount(int newCount) {
+        if (newCount < 1) {
+            return;
+        }
+        if (constraintsTable.isEditing() && !constraintsTable.getCellEditor().stopCellEditing()) {
+            JOptionPane.showMessageDialog(null, "Termine de editar la restricción antes de cambiar variables.",
+                    "No se pudo actualizar", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        if (newCount == variableCount) {
+            return;
+        }
+
+        Object[][] rows = new Object[constraintsModel.getRowCount()][newCount + 2];
+        for (int row = 0; row < constraintsModel.getRowCount(); row++) {
+            for (int variable = 0; variable < newCount; variable++) {
+                rows[row][variable] = variable < variableCount
+                        ? constraintsModel.getValueAt(row, variable) : "0";
+            }
+            rows[row][newCount] = constraintsModel.getValueAt(row, variableCount);
+            rows[row][newCount + 1] = constraintsModel.getValueAt(row, variableCount + 1);
+        }
+
+        String[] columnNames = new String[newCount + 2];
+        for (int variable = 0; variable < newCount; variable++) {
+            columnNames[variable] = "x" + (variable + 1);
+        }
+        columnNames[newCount] = "Relación";
+        columnNames[newCount + 1] = "Lado derecho";
+        constraintsModel.setDataVector(rows, columnNames);
+        objectiveCoefficients.setText(resizeObjectiveCoefficients(objectiveCoefficients.getText(), newCount));
+        variableCount = newCount;
+        variableCountLabel.setText("n = " + variableCount + " (x ≥ 0)");
+        removeVariableButton.setEnabled(variableCount > 1);
+        configureConstraintColumns();
+        constraintsTable.revalidate();
+        updateConstraintsViewport();
+    }
+
+    /** Ajusta la lista del objetivo al nuevo número de variables. */
+    private String resizeObjectiveCoefficients(String text, int newCount) {
+        String[] existing = text == null || text.trim().isEmpty()
+                ? new String[0] : text.trim().split("\\s*,\\s*", -1);
+        StringBuilder resized = new StringBuilder();
+        for (int variable = 0; variable < newCount; variable++) {
+            if (variable > 0) {
+                resized.append(", ");
+            }
+            resized.append(variable < existing.length ? existing[variable] : "0");
+        }
+        return resized.toString();
+    }
+
+    /** Crea una fila de restricción con coeficientes iniciales cero. */
+    private Object[] newConstraintRow() {
+        Object[] row = new Object[variableCount + 2];
+        for (int variable = 0; variable < variableCount; variable++) {
+            row[variable] = "0";
+        }
+        row[variableCount] = "<=";
+        row[variableCount + 1] = "";
+        return row;
+    }
+
+    /** Coloca el editor de relaciones y anchos de columna en sus posiciones actuales. */
+    private void configureConstraintColumns() {
+        constraintsTable.getColumnModel().getColumn(variableCount).setCellEditor(
+                new javax.swing.DefaultCellEditor(new JComboBox<>(new String[] {"<=", ">=", "="})));
+        for (int variable = 0; variable < variableCount; variable++) {
+            constraintsTable.getColumnModel().getColumn(variable).setPreferredWidth(68);
+        }
+        constraintsTable.getColumnModel().getColumn(variableCount).setPreferredWidth(82);
+        constraintsTable.getColumnModel().getColumn(variableCount + 1).setPreferredWidth(100);
+    }
+
+    /** Expande el área visible según las filas y deja desplazamiento para modelos grandes. */
+    private void updateConstraintsViewport() {
+        if (constraintsScroll == null) {
+            return;
+        }
+        int headerHeight = constraintsTable.getTableHeader().getPreferredSize().height;
+        int tableHeight = constraintsViewportHeight(
+                constraintsModel.getRowCount(), constraintsTable.getRowHeight(), headerHeight);
+        constraintsScroll.setPreferredSize(new Dimension(405, tableHeight));
+        constraintsScroll.setMinimumSize(new Dimension(405, Math.max(150, tableHeight)));
+        constraintsScroll.revalidate();
+        constraintsScroll.repaint();
+    }
+
+    private void updateConstraintCountLabel() {
+        constraintsCountLabel.setText("Restricciones (" + constraintsModel.getRowCount() + ")");
+    }
+
+    /** Calcula la altura visible de restricciones, limitada a ocho filas antes del scroll. */
+    static int constraintsViewportHeight(int rowCount, int rowHeight, int headerHeight) {
+        int visibleRows = Math.max(1, Math.min(rowCount, 8));
+        return headerHeight + visibleRows * rowHeight + 8;
+    }
+
+    /** Agrega una restricción y desplaza la tabla hasta la nueva fila. */
+    void addConstraint() {
+        if (constraintsTable.isEditing() && !constraintsTable.getCellEditor().stopCellEditing()) {
+            JOptionPane.showMessageDialog(null, "Termine de editar la restricción antes de agregar otra.",
+                    "No se pudo agregar", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        int row = constraintsModel.getRowCount();
+        constraintsModel.addRow(newConstraintRow());
+        updateConstraintCountLabel();
+        constraintsTable.setRowSelectionInterval(row, row);
+        updateConstraintsViewport();
+        SwingUtilities.invokeLater(() ->
+                constraintsTable.scrollRectToVisible(constraintsTable.getCellRect(row, 0, true)));
+        statusLabel.setText(" Nueva restricción agregada; complete sus coeficientes y lado derecho.");
+    }
+
+    /** Lee el modelo ingresado, ejecuta el simplex y actualiza los resultados o muestra errores. */
     private void solveProblem() {
         try {
-            double[] objective = parseCoefficients(objectiveCoefficients.getText(), 2, "coeficientes de Z");
+            if (constraintsTable.isEditing() && !constraintsTable.getCellEditor().stopCellEditing()) {
+                throw new IllegalArgumentException("Termine de editar la restricción antes de resolver.");
+            }
+            double[] objective = parseCoefficients(
+                    objectiveCoefficients.getText(), variableCount, "coeficientes de Z");
             java.util.List<SimplexRevisadoSolver.Constraint> constraints = new java.util.ArrayList<>();
             for (int row = 0; row < constraintsModel.getRowCount(); row++) {
-                double[] coefficients = new double[2];
+                double[] coefficients = new double[variableCount];
                 for (int column = 0; column < coefficients.length; column++) {
                     Object cell = constraintsModel.getValueAt(row, column);
                     coefficients[column] = parseNumber(cell, "coeficiente de la restricción " + (row + 1));
                 }
-                Object relationCell = constraintsModel.getValueAt(row, 2);
+                Object relationCell = constraintsModel.getValueAt(row, variableCount);
                 if (relationCell == null) {
                     throw new IllegalArgumentException("Seleccione una relación para la restricción " + (row + 1) + ".");
                 }
@@ -318,7 +526,7 @@ public class SimplexRevisadoApp {
                 } else {
                     throw new IllegalArgumentException("Relación inválida en la restricción " + (row + 1) + ".");
                 }
-                double rhs = parseNumber(constraintsModel.getValueAt(row, 3),
+                double rhs = parseNumber(constraintsModel.getValueAt(row, variableCount + 1),
                         "lado derecho de la restricción " + (row + 1));
                 constraints.add(new SimplexRevisadoSolver.Constraint(coefficients, relation, rhs));
             }
@@ -326,6 +534,8 @@ public class SimplexRevisadoApp {
             boolean maximize = objectiveType.getSelectedIndex() == 0;
             SimplexRevisadoSolver.Result result =
                     SimplexRevisadoSolver.solve(objective, maximize, constraints);
+            lastObjective = objective.clone();
+            lastConstraints = new ArrayList<>(constraints);
             displayResult(result);
         } catch (IllegalArgumentException | IllegalStateException exception) {
             JOptionPane.showMessageDialog(null, exception.getMessage(), "No se pudo resolver",
@@ -334,7 +544,9 @@ public class SimplexRevisadoApp {
         }
     }
 
+    /** Presenta el estado óptimo, las variables, el objetivo y las holguras obtenidos. */
     private void displayResult(SimplexRevisadoSolver.Result result) {
+        updateAnalysisTabs(result);
         if (result.getStatus() == SimplexRevisadoSolver.Status.INFEASIBLE) {
             setSummary("Infactible", "—", "—", "El modelo no tiene solución factible.");
             statusLabel.setText(" El modelo no tiene solución factible.");
@@ -351,20 +563,217 @@ public class SimplexRevisadoApp {
         if (result.isDegenerate()) {
             state += " (degenerado)";
         }
-        String variableText = String.format("x1: %s     x2: %s", format(variables[0]), format(variables[1]));
+        StringBuilder variableText = new StringBuilder("<html><div style='text-align:center'>");
+        for (int variable = 0; variable < variables.length; variable++) {
+            if (variable > 0) {
+                variableText.append(variable % 4 == 0 ? "<br>" : "     ");
+            }
+            variableText.append("x").append(variable + 1).append(": ")
+                    .append(format(variables[variable]));
+        }
+        variableText.append("</div></html>");
         StringBuilder details = new StringBuilder("<html><div style='text-align:center'>");
         double[] slacks = result.getConstraintSlacks();
         for (int row = 0; row < slacks.length; row++) {
-            String kind = "<=".equals(constraintsModel.getValueAt(row, 2))
-                    ? "Holgura" : ">=".equals(constraintsModel.getValueAt(row, 2)) ? "Exceso" : "Igualdad";
+            String kind = "<=".equals(constraintsModel.getValueAt(row, variableCount))
+                    ? "Holgura" : ">=".equals(constraintsModel.getValueAt(row, variableCount))
+                            ? "Exceso" : "Igualdad";
             details.append(kind).append(" restricción ").append(row + 1).append(": ")
                     .append(format(slacks[row])).append("<br>");
         }
         details.append("</div></html>");
-        setSummary(state, format(result.getObjectiveValue()), variableText, details.toString());
+        setSummary(state, format(result.getObjectiveValue()), variableText.toString(), details.toString());
         statusLabel.setText(" Solución calculada con simplex revisado.");
     }
 
+    /** Actualiza las pestañas de región factible y análisis de sensibilidad. */
+    private void updateAnalysisTabs(SimplexRevisadoSolver.Result result) {
+        graphTab.removeAll();
+        if (lastObjective.length == 2) {
+            graphTab.add(new FeasibleRegionChart(lastObjective, lastConstraints, result), BorderLayout.CENTER);
+        } else {
+            graphTab.add(buildPlaceholderTab(
+                    "El método gráfico no aplica para " + lastObjective.length + " variables."),
+                    BorderLayout.CENTER);
+        }
+        graphTab.revalidate();
+        graphTab.repaint();
+
+        sensitivityTab.removeAll();
+        SimplexRevisadoSolver.Sensitivity sensitivity = result.getSensitivity();
+        if (sensitivity == null) {
+            sensitivityTab.add(buildPlaceholderTab("El análisis de sensibilidad requiere una solución óptima."),
+                    BorderLayout.CENTER);
+        } else {
+            sensitivityTab.add(buildSensitivityContent(sensitivity), BorderLayout.CENTER);
+        }
+        sensitivityTab.revalidate();
+        sensitivityTab.repaint();
+    }
+
+    /** Construye las tablas y notas que muestran toda la información de sensibilidad. */
+    Component buildSensitivityContent(SimplexRevisadoSolver.Sensitivity sensitivity) {
+        JPanel content = new JPanel();
+        content.setBackground(Color.WHITE);
+        content.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+        content.setLayout(new GridBagLayout());
+
+        JLabel explanation = new JLabel("<html>" + sensitivity.getMessage() + "</html>");
+        explanation.setForeground(MUTED);
+        GridBagConstraints explanationConstraints = new GridBagConstraints();
+        explanationConstraints.gridx = 0;
+        explanationConstraints.gridy = 0;
+        explanationConstraints.gridwidth = 2;
+        explanationConstraints.weightx = 1;
+        explanationConstraints.fill = GridBagConstraints.HORIZONTAL;
+        explanationConstraints.insets = new Insets(0, 4, 8, 4);
+        content.add(explanation, explanationConstraints);
+
+        if (!sensitivity.isAvailable()) {
+            return content;
+        }
+
+        double[] shadowPrices = sensitivity.getShadowPrices();
+        Object[][] shadowRows = new Object[shadowPrices.length][2];
+        for (int row = 0; row < shadowPrices.length; row++) {
+            shadowRows[row][0] = "Restricción " + (row + 1);
+            shadowRows[row][1] = format(shadowPrices[row]);
+        }
+        addSensitivitySection(content, 0, 1, "Precios sombra",
+                new String[] {"Restricción", "Precio sombra"}, shadowRows);
+
+        double[] reducedCosts = sensitivity.getReducedCosts();
+        Object[][] reducedRows = new Object[reducedCosts.length][2];
+        for (int variable = 0; variable < reducedCosts.length; variable++) {
+            reducedRows[variable][0] = "x" + (variable + 1);
+            reducedRows[variable][1] = format(reducedCosts[variable]);
+        }
+        addSensitivitySection(content, 1, 1, "Costos reducidos (c - y·A)",
+                new String[] {"Variable", "Costo reducido"}, reducedRows);
+
+        double[][] objectiveRanges = sensitivity.getObjectiveCoefficientRanges();
+        Object[][] objectiveRows = new Object[objectiveRanges.length][3];
+        for (int variable = 0; variable < objectiveRanges.length; variable++) {
+            objectiveRows[variable][0] = "x" + (variable + 1);
+            objectiveRows[variable][1] = formatBound(objectiveRanges[variable][0]);
+            objectiveRows[variable][2] = formatBound(objectiveRanges[variable][1]);
+        }
+        addSensitivitySection(content, 0, 2, "Rango de coeficientes del objetivo",
+                new String[] {"Coeficiente", "Mínimo", "Máximo"}, objectiveRows);
+
+        double[][] rhsRanges = sensitivity.getRhsRanges();
+        Object[][] rhsRows = new Object[rhsRanges.length][3];
+        for (int row = 0; row < rhsRanges.length; row++) {
+            rhsRows[row][0] = "Restricción " + (row + 1);
+            rhsRows[row][1] = formatBound(rhsRanges[row][0]);
+            rhsRows[row][2] = formatBound(rhsRanges[row][1]);
+        }
+        addSensitivitySection(content, 1, 2, "Rango de lados derechos",
+                new String[] {"Lado derecho", "Mínimo", "Máximo"}, rhsRows);
+        addSensitivityNote(content,
+                "Los rangos se calculan variando un valor a la vez; dentro del rango del lado derecho, "
+                        + "el precio sombra correspondiente permanece válido.");
+        return new JScrollPane(content);
+    }
+
+    /** Agrega una breve explicación debajo de una sección de sensibilidad. */
+    private void addSensitivityNote(JPanel content, String text) {
+        JLabel note = new JLabel("<html>" + text + "</html>");
+        note.setForeground(MUTED);
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0;
+        c.gridy = 3;
+        c.gridwidth = 2;
+        c.weightx = 1;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = new Insets(8, 6, 2, 6);
+        content.add(note, c);
+    }
+
+    /** Agrega una tabla con encabezado a una sección del panel de sensibilidad. */
+    private void addSensitivitySection(JPanel content, int gridX, int gridY, String title,
+            String[] columns, Object[][] rows) {
+        JPanel section = new JPanel(new BorderLayout(0, 8));
+        section.setBackground(new Color(250, 252, 255));
+        section.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER),
+                BorderFactory.createEmptyBorder(10, 12, 12, 12)));
+        JLabel heading = new JLabel(title);
+        heading.setForeground(NAVY);
+        heading.setFont(heading.getFont().deriveFont(Font.BOLD, 16f));
+        section.add(heading, BorderLayout.NORTH);
+        JTable table = new JTable(new DefaultTableModel(rows, columns) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        });
+        table.setRowHeight(30);
+        table.setFillsViewportHeight(true);
+        table.setGridColor(BORDER);
+        table.getTableHeader().setReorderingAllowed(false);
+        configureSensitivityTable(table);
+        JScrollPane tableScroll = new JScrollPane(table);
+        tableScroll.setPreferredSize(new Dimension(340, Math.min(190, 31 * (rows.length + 1))));
+        tableScroll.getViewport().addComponentListener(new ComponentAdapter() {
+            @Override
+            public void componentResized(ComponentEvent event) {
+                table.setRowHeight(sensitivityRowHeight(
+                        tableScroll.getViewport().getExtentSize().height, table.getRowCount()));
+            }
+        });
+        section.add(tableScroll, BorderLayout.CENTER);
+
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = gridX;
+        c.gridy = gridY;
+        c.weightx = 1;
+        c.weighty = 1;
+        c.fill = GridBagConstraints.BOTH;
+        c.insets = new Insets(5, 5, 5, 5);
+        content.add(section, c);
+    }
+
+    /** Conserva el contraste de selección y centra el contenido de cada tabla de sensibilidad. */
+    static void configureSensitivityTable(JTable table) {
+        table.setSelectionBackground(PALE_BLUE);
+        table.setSelectionForeground(NAVY);
+        table.getTableHeader().setBackground(PALE_BLUE);
+        table.getTableHeader().setForeground(NAVY);
+        DefaultTableCellRenderer centeredRenderer = new DefaultTableCellRenderer();
+        centeredRenderer.setHorizontalAlignment(SwingConstants.CENTER);
+        table.setDefaultRenderer(Object.class, centeredRenderer);
+        table.setDefaultRenderer(String.class, centeredRenderer);
+        DefaultTableCellRenderer centeredHeaderRenderer = new DefaultTableCellRenderer();
+        centeredHeaderRenderer.setHorizontalAlignment(SwingConstants.CENTER);
+        centeredHeaderRenderer.setBackground(PALE_BLUE);
+        centeredHeaderRenderer.setForeground(NAVY);
+        table.getTableHeader().setDefaultRenderer(centeredHeaderRenderer);
+    }
+
+    /** Ajusta filas cortas al espacio disponible sin hacerlas excesivamente grandes. */
+    static int sensitivityRowHeight(int availableHeight, int rowCount) {
+        if (rowCount <= 0) {
+            return 30;
+        }
+        return Math.max(30, Math.min(56, availableHeight / rowCount));
+    }
+
+    /** Convierte límites infinitos o desconocidos en símbolos legibles para la interfaz. */
+    private String formatBound(double value) {
+        if (value == Double.POSITIVE_INFINITY) {
+            return "+∞";
+        }
+        if (value == Double.NEGATIVE_INFINITY) {
+            return "−∞";
+        }
+        if (Double.isNaN(value)) {
+            return "—";
+        }
+        return format(value);
+    }
+
+    /** Actualiza simultáneamente los textos visibles en el resumen del resultado. */
     private void setSummary(String state, String objective, String variables, String details) {
         stateValue.setText(state);
         objectiveValue.setText(objective);
@@ -372,6 +781,7 @@ public class SimplexRevisadoApp {
         solutionDetails.setText(details);
     }
 
+    /** Lee una lista separada por comas y valida la cantidad de coeficientes esperada. */
     private double[] parseCoefficients(String text, int expectedCount, String fieldName) {
         if (text == null || text.trim().isEmpty()) {
             throw new IllegalArgumentException("Ingrese los " + fieldName + ".");
@@ -388,6 +798,7 @@ public class SimplexRevisadoApp {
         return values;
     }
 
+    /** Convierte un valor ingresado en tabla a número finito o genera un mensaje de error. */
     private double parseNumber(Object value, String fieldName) {
         if (value == null || value.toString().trim().isEmpty()) {
             throw new IllegalArgumentException("Ingrese el " + fieldName + ".");
@@ -403,7 +814,8 @@ public class SimplexRevisadoApp {
         }
     }
 
-    private String format(double value) {
-        return String.format("%.6f", value).replaceAll("\\.?0+$", "");
+    /** Formatea un número con seis decimales como máximo y elimina ceros innecesarios. */
+    static String format(double value) {
+        return String.format(Locale.ROOT, "%.6f", value).replaceAll("\\.?0+$", "");
     }
 }
