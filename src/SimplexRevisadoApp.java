@@ -65,6 +65,9 @@ public class SimplexRevisadoApp {
             "<html><div style='text-align:center'>La solución óptima y las holguras o excesos<br>"
                     + "de cada restricción aparecerán en esta sección.</div></html>",
             SwingConstants.CENTER);
+    private final JComboBox<String> solveMode = new JComboBox<>(new String[] {"Solución directa", "Paso a paso"});
+    private final StepByStepPanel stepPanel = new StepByStepPanel();
+    private JTabbedPane resultTabs;
     private final JPanel graphTab = new JPanel(new BorderLayout());
     private final JPanel sensitivityTab = new JPanel(new BorderLayout());
     private double[] lastObjective;
@@ -235,7 +238,8 @@ public class SimplexRevisadoApp {
         c.insets = new Insets(4, 0, 8, 0);
         form.add(rowActions, c);
 
-        addFormRow(form, c, 6, "Modo de solución", new JLabel("Solución directa"));
+        solveMode.setToolTipText("Directa: solo el resultado. Paso a paso: forma estándar y cada iteración del simplex.");
+        addFormRow(form, c, 6, "Modo de solución", solveMode);
 
         JButton solveButton = new JButton("Resolver modelo");
         solveButton.setBackground(BLUE);
@@ -256,10 +260,12 @@ public class SimplexRevisadoApp {
     private JPanel buildResultsPanel() {
         JPanel panel = cardPanel();
         panel.setLayout(new BorderLayout(0, 12));
-        panel.add(sectionHeading("Resultados", "Resultado directo del modelo."), BorderLayout.NORTH);
+        panel.add(sectionHeading("Resultados", "Resumen, paso a paso, gráfica y sensibilidad."), BorderLayout.NORTH);
 
         JTabbedPane tabs = new JTabbedPane();
+        resultTabs = tabs;
         tabs.addTab("Resumen", buildSummaryTab());
+        tabs.addTab("Paso a paso", stepPanel);
         graphTab.add(buildPlaceholderTab("La región factible y los vértices aparecerán al resolver."), BorderLayout.CENTER);
         sensitivityTab.add(buildPlaceholderTab("Los precios sombra y rangos aparecerán al resolver."), BorderLayout.CENTER);
         tabs.addTab("Gráfica", graphTab);
@@ -292,7 +298,7 @@ public class SimplexRevisadoApp {
         placeholder.setBackground(Color.WHITE);
         placeholder.setBorder(BorderFactory.createEmptyBorder(20, 20, 20, 20));
         JLabel label = new JLabel("<html><div style='text-align:center'>" + description
-                + "<br><br><span style='color:#667484'>Sección reservada para una etapa posterior.</span></div></html>",
+                + "<br><br><span style='color:#667484'>Pulse «Resolver modelo» para generar esta sección.</span></div></html>",
                 SwingConstants.CENTER);
         label.setForeground(NAVY);
         placeholder.add(label, BorderLayout.CENTER);
@@ -502,6 +508,9 @@ public class SimplexRevisadoApp {
             if (constraintsTable.isEditing() && !constraintsTable.getCellEditor().stopCellEditing()) {
                 throw new IllegalArgumentException("Termine de editar la restricción antes de resolver.");
             }
+            if (constraintsModel.getRowCount() == 0) {
+                throw new IllegalArgumentException("Agregue al menos una restricción antes de resolver.");
+            }
             double[] objective = parseCoefficients(
                     objectiveCoefficients.getText(), variableCount, "coeficientes de Z");
             java.util.List<SimplexRevisadoSolver.Constraint> constraints = new java.util.ArrayList<>();
@@ -536,7 +545,16 @@ public class SimplexRevisadoApp {
                     SimplexRevisadoSolver.solve(objective, maximize, constraints);
             lastObjective = objective.clone();
             lastConstraints = new ArrayList<>(constraints);
-            displayResult(result);
+            StepByStepSolver.Report report = StepByStepSolver.solve(objective, maximize, constraints);
+            displayResult(result, report);
+            if (solveMode.getSelectedIndex() == 1) {
+                stepPanel.showReport(report);
+                resultTabs.setSelectedComponent(stepPanel);
+            } else {
+                stepPanel.showMessage("Está en modo <b>Solución directa</b>. Cambie a <b>Paso a paso</b> y "
+                        + "vuelva a resolver para ver la forma estándar y cada iteración.");
+                resultTabs.setSelectedIndex(0);
+            }
         } catch (IllegalArgumentException | IllegalStateException exception) {
             JOptionPane.showMessageDialog(null, exception.getMessage(), "No se pudo resolver",
                     JOptionPane.ERROR_MESSAGE);
@@ -545,7 +563,7 @@ public class SimplexRevisadoApp {
     }
 
     /** Presenta el estado óptimo, las variables, el objetivo y las holguras obtenidos. */
-    private void displayResult(SimplexRevisadoSolver.Result result) {
+    private void displayResult(SimplexRevisadoSolver.Result result, StepByStepSolver.Report report) {
         updateAnalysisTabs(result);
         if (result.getStatus() == SimplexRevisadoSolver.Status.INFEASIBLE) {
             setSummary("Infactible", "—", "—", "El modelo no tiene solución factible.");
@@ -580,6 +598,16 @@ public class SimplexRevisadoApp {
                             ? "Exceso" : "Igualdad";
             details.append(kind).append(" restricción ").append(row + 1).append(": ")
                     .append(format(slacks[row])).append("<br>");
+        }
+        if (report.getAlternativeVertex() != null) {
+            details.append("<br><b>Hay óptimos múltiples.</b> Otro vértice óptimo: (");
+            Fraction[] alternative = report.getAlternativeVertex();
+            for (int index = 0; index < alternative.length; index++) {
+                details.append(index == 0 ? "" : ", ").append(alternative[index]);
+            }
+            details.append(") con el mismo Z; todo el segmento entre ambos es óptimo.<br>");
+        } else if (report.hasUnboundedOptimalSet()) {
+            details.append("<br><b>Hay óptimos múltiples:</b> existe un rayo de soluciones óptimas.<br>");
         }
         details.append("</div></html>");
         setSummary(state, format(result.getObjectiveValue()), variableText.toString(), details.toString());
@@ -618,7 +646,7 @@ public class SimplexRevisadoApp {
         content.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
         content.setLayout(new GridBagLayout());
 
-        JLabel explanation = new JLabel("<html>" + sensitivity.getMessage() + "</html>");
+        JLabel explanation = new JLabel("<html><body style='width:560px'>" + sensitivity.getMessage() + "</body></html>");
         explanation.setForeground(MUTED);
         GridBagConstraints explanationConstraints = new GridBagConstraints();
         explanationConstraints.gridx = 0;
@@ -673,12 +701,58 @@ public class SimplexRevisadoApp {
         addSensitivityNote(content,
                 "Los rangos se calculan variando un valor a la vez; dentro del rango del lado derecho, "
                         + "el precio sombra correspondiente permanece válido.");
+        addSensitivityInterpretation(content, sensitivity);
         return new JScrollPane(content);
+    }
+
+    /** Redacta en palabras qué significa cada precio sombra, costo reducido y rango. */
+    private void addSensitivityInterpretation(JPanel content, SimplexRevisadoSolver.Sensitivity sensitivity) {
+        StringBuilder text = new StringBuilder("<b>Interpretación</b><ul>");
+        double[] shadow = sensitivity.getShadowPrices();
+        double[][] rhsRanges = sensitivity.getRhsRanges();
+        for (int row = 0; row < shadow.length; row++) {
+            String range = "[" + formatBound(rhsRanges[row][0]) + ", " + formatBound(rhsRanges[row][1]) + "]";
+            if (shadow[row] == 0) {
+                text.append("<li>Restricción ").append(row + 1).append(": precio sombra 0. No limita la solución; "
+                        + "su lado derecho puede moverse dentro de ").append(range).append(" sin cambiar Z.</li>");
+            } else {
+                text.append("<li>Restricción ").append(row + 1).append(": precio sombra ").append(format(shadow[row]))
+                        .append(". Por cada unidad que aumente su lado derecho (dentro de ").append(range)
+                        .append("), Z ").append(shadow[row] > 0 ? "aumenta " : "disminuye ")
+                        .append(format(Math.abs(shadow[row]))).append(".</li>");
+            }
+        }
+        double[] reduced = sensitivity.getReducedCosts();
+        double[][] objectiveRanges = sensitivity.getObjectiveCoefficientRanges();
+        for (int variable = 0; variable < reduced.length; variable++) {
+            text.append("<li>x").append(variable + 1).append(": ");
+            if (reduced[variable] == 0) {
+                text.append("costo reducido 0 (variable básica, o hay una solución óptima alterna).");
+            } else {
+                text.append("costo reducido ").append(format(reduced[variable]))
+                        .append(". No conviene producirla: forzar una unidad de x").append(variable + 1)
+                        .append(" empeora Z en ").append(format(Math.abs(reduced[variable]))).append(".");
+            }
+            text.append(" La solución óptima no cambia mientras su coeficiente en Z esté entre ")
+                    .append(formatBound(objectiveRanges[variable][0])).append(" y ")
+                    .append(formatBound(objectiveRanges[variable][1])).append(".</li>");
+        }
+        text.append("</ul>");
+        JLabel label = new JLabel("<html><body style='width:560px'>" + text + "</body></html>");
+        label.setForeground(NAVY);
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0;
+        c.gridy = 4;
+        c.gridwidth = 2;
+        c.weightx = 1;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = new Insets(8, 6, 8, 6);
+        content.add(label, c);
     }
 
     /** Agrega una breve explicación debajo de una sección de sensibilidad. */
     private void addSensitivityNote(JPanel content, String text) {
-        JLabel note = new JLabel("<html>" + text + "</html>");
+        JLabel note = new JLabel("<html><body style='width:560px'>" + text + "</body></html>");
         note.setForeground(MUTED);
         GridBagConstraints c = new GridBagConstraints();
         c.gridx = 0;

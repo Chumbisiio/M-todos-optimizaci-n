@@ -281,8 +281,13 @@ public final class SimplexRevisadoAnalysisTest {
                 constraint(0, 0, SimplexRevisadoSolver.Relation.EQUAL, 0));
         SimplexRevisadoSolver.Result redundantResult =
                 SimplexRevisadoSolver.solve(new double[] {1, 1}, true, redundant);
-        assertTrue(!redundantResult.getSensitivity().isAvailable(),
-                "no reportar rangos no fiables con artificial básica");
+        // Ahora la restricción redundante se omite del cálculo y se explica en el mensaje.
+        assertTrue(redundantResult.getSensitivity().isAvailable(),
+                "con una restricción redundante la sensibilidad debe calcularse sin ella");
+        assertNear(0, redundantResult.getSensitivity().getShadowPrices()[2],
+                "precio sombra de la restricción redundante");
+        assertTrue(redundantResult.getSensitivity().getMessage().contains("redundantes"),
+                "el mensaje debe explicar que hay restricciones redundantes");
     }
 
     private static void testUnboundedAndInfeasibleCharts() {
