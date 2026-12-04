@@ -250,7 +250,8 @@ public final class StepByStepSolver {
 
             StringBuilder html = new StringBuilder();
             html.append("<h2>Forma estándar</h2>");
-            html.append("<p><b>Modelo original</b><br>").append(maximize ? "Max" : "Min").append(" Z = ")
+            StringBuilder modelBlock = new StringBuilder("<h3>Modelo original</h3><p>")
+                    .append(maximize ? "Max" : "Min").append(" Z = ")
                     .append(linear(originalCost, names.subList(0, n))).append("<br>s.a.<br>");
             for (int i = 0; i < m; i++) {
                 SimplexRevisadoSolver.Constraint constraint = constraints.get(i);
@@ -258,35 +259,38 @@ public final class StepByStepSolver {
                 for (int j = 0; j < n; j++) {
                     row[j] = Fraction.of(constraint.getCoefficients()[j]);
                 }
-                html.append("&nbsp;&nbsp;(").append(i + 1).append(") ").append(linear(row, names.subList(0, n)))
+                modelBlock.append("&nbsp;&nbsp;(").append(i + 1).append(") ")
+                        .append(linear(row, names.subList(0, n)))
                         .append(" ").append(symbol(constraint.getRelation())).append(" ")
                         .append(Fraction.of(constraint.getRhs())).append("<br>");
             }
-            html.append("&nbsp;&nbsp;x ≥ 0</p>");
+            modelBlock.append("&nbsp;&nbsp;x ≥ 0</p>");
 
-            html.append("<p><b>Transformaciones</b></p><ul>");
+            modelBlock.append("<h3>Transformaciones</h3><ul>");
             if (!maximize) {
-                html.append("<li>Minimización: se resuelve Max Z' = −Z, es decir, Z' = ")
+                modelBlock.append("<li>Minimización: se resuelve Max Z' = −Z, es decir, Z' = ")
                         .append(linear(negate(originalCost), names.subList(0, n)))
                         .append(". Al final Z = −Z'.</li>");
             }
             for (String note : notes) {
-                html.append("<li>").append(note).append("</li>");
+                modelBlock.append("<li>").append(note).append("</li>");
             }
-            html.append("</ul>");
+            modelBlock.append("</ul>");
 
-            html.append("<p><b>Sistema en forma estándar</b> (todas las variables ≥ 0)</p><p>");
+            StringBuilder standardBlock = new StringBuilder("<h3>Sistema en forma estándar</h3>"
+                    + "<p>(Todas las variables ≥ 0)</p><p>");
             for (int i = 0; i < m; i++) {
                 Fraction[] row = new Fraction[columns.size()];
                 for (int j = 0; j < row.length; j++) {
                     row[j] = columns.get(j)[i];
                 }
-                html.append("(").append(i + 1).append(") ").append(linear(row, names)).append(" = ")
+                standardBlock.append("(").append(i + 1).append(") ").append(linear(row, names)).append(" = ")
                         .append(b[i]).append("<br>");
             }
-            html.append("</p>");
+            standardBlock.append("</p>");
+            html.append(twoColumn(modelBlock.toString(), standardBlock.toString()));
 
-            html.append("<p><b>Matriz [A | b]</b></p>");
+            html.append("<h3>Matriz [A | b]</h3>");
             Object[][] cells = new Object[m][columns.size() + 1];
             String[] rowHeads = new String[m];
             for (int i = 0; i < m; i++) {
@@ -300,18 +304,21 @@ public final class StepByStepSolver {
             heads.add("b");
             html.append(table("", heads, rowHeads, cells));
 
-            html.append("<p><b>Base inicial:</b> ").append(basisNames()).append(" (B = I, B⁻¹ = I).</p>");
+            StringBuilder basisBlock = new StringBuilder("<p><b>Base inicial:</b> ")
+                    .append(basisNames()).append(" (B = I, B⁻¹ = I).</p>");
+            StringBuilder methodBlock = new StringBuilder();
             if (hasArtificial) {
-                html.append("<p><b>Método:</b> simplex revisado de dos fases (equivale a la Gran M con M → ∞). "
+                methodBlock.append("<p><b>Método:</b> simplex revisado de dos fases (equivale a la Gran M con M → ∞). "
                         + "<b>Fase I</b>: se maximiza W = −(suma de artificiales); si el máximo es 0 hay solución "
                         + "factible. <b>Fase II</b>: se optimiza el objetivo real partiendo de esa base.</p>");
             } else {
-                html.append("<p><b>Método:</b> simplex revisado. No hacen falta artificiales: la base inicial "
+                methodBlock.append("<p><b>Método:</b> simplex revisado. No hacen falta artificiales: la base inicial "
                         + "son las holguras y se pasa directo a optimizar.</p>");
             }
-            html.append("<p><i>Reglas: entra la primera variable con costo reducido c<sub>j</sub> − z<sub>j</sub> "
+            methodBlock.append("<p><i>Reglas: entra la primera variable con costo reducido c<sub>j</sub> − z<sub>j</sub> "
                     + "&gt; 0; sale la de razón mínima x<sub>B</sub>/d (solo filas con d &gt; 0), con desempate por "
                     + "menor índice (regla de Bland, evita ciclos).</i></p>");
+            html.append(twoColumn(basisBlock.toString(), methodBlock.toString()));
             report.pages.add(new Page("Forma estándar", html.toString()));
         }
 
@@ -395,7 +402,8 @@ public final class StepByStepSolver {
                     }
                 }
 
-                html.append("<h3>Variable que entra: ").append(names.get(entering)).append("</h3>");
+                StringBuilder enteringBlock = new StringBuilder("<h3>Variable que entra: ")
+                        .append(names.get(entering)).append("</h3>");
                 List<String> candidates = new ArrayList<>();
                 for (int j = 0; j < reduced.length; j++) {
                     boolean eligible = !isBasic[j] && !(phaseTwo && artificial.get(j));
@@ -403,12 +411,13 @@ public final class StepByStepSolver {
                         candidates.add(names.get(j) + " (" + reduced[j] + ")");
                     }
                 }
-                html.append("<p>Candidatas con c<sub>j</sub> − z<sub>j</sub> &gt; 0: ")
+                enteringBlock.append("<p>Candidatas con c<sub>j</sub> − z<sub>j</sub> &gt; 0: ")
                         .append(String.join(", ", candidates)).append(". Entra <b>").append(names.get(entering))
                         .append("</b> por ser la de menor índice (regla de Bland); al aumentarla, el objetivo "
                                 + "mejora ").append(reduced[entering]).append(" por unidad.</p>");
 
-                html.append("<h3>Prueba de la razón mínima</h3><p>d = B⁻¹·a<sub>").append(names.get(entering))
+                StringBuilder ratioBlock = new StringBuilder("<h3>Prueba de la razón mínima</h3><p>d = B⁻¹·a<sub>")
+                        .append(names.get(entering))
                         .append("</sub>. Solo se consideran filas con d &gt; 0; θ = x<sub>B</sub> / d.</p>");
                 Object[][] ratioCells = new Object[m][4];
                 String[] ratioRows = new String[m];
@@ -421,18 +430,22 @@ public final class StepByStepSolver {
                     String ratioText = d[i].signum() > 0 ? xB[i].divide(d[i]).toString() : "— (d ≤ 0)";
                     ratioCells[i][3] = chosen ? new Hl(ratioText) : ratioText;
                 }
-                html.append(table("", List.of("Básica", "x<sub>B</sub>", "d", "θ = x<sub>B</sub>/d"), ratioRows,
-                        ratioCells));
+                ratioBlock.append(table("", List.of("Básica", "x<sub>B</sub>", "d", "θ = x<sub>B</sub>/d"),
+                        ratioRows, ratioCells));
+                html.append(twoColumn(enteringBlock.toString(), ratioBlock.toString()));
 
                 if (leaving < 0) {
-                    html.append("<h3>Decisión: problema no acotado</h3><p>Todos los d ≤ 0: ninguna variable "
-                            + "básica se anula al aumentar ").append(names.get(entering)).append(", de modo que ")
+                    StringBuilder conclusionBlock = new StringBuilder(
+                            "<h3>Decisión: problema no acotado</h3><p>Todos los d ≤ 0: ninguna variable "
+                                    + "básica se anula al aumentar ")
+                            .append(names.get(entering)).append(", de modo que ")
                             .append(names.get(entering)).append(" puede crecer sin límite y el objetivo mejora sin "
                                     + "cota. <b>La solución no está acotada.</b></p>");
                     unboundedFrom = originalValues(xB, null, null);
                     unboundedDirection = direction(d, entering);
-                    html.append("<p>Dirección de crecimiento (x1..xn): ").append(vector(unboundedDirection))
-                            .append(", partiendo de x = ").append(vector(unboundedFrom)).append(".</p>");
+                    String growthBlock = "<h3>Dirección factible</h3><p>Dirección de crecimiento (x1..xn): "
+                            + vector(unboundedDirection) + ", partiendo de x = " + vector(unboundedFrom) + ".</p>";
+                    html.append(twoColumn(conclusionBlock.toString(), growthBlock));
                     report.pages.add(new Page(title + " (no acotado)", html.toString()));
                     return false;
                 }
@@ -444,18 +457,20 @@ public final class StepByStepSolver {
                         ties++;
                     }
                 }
-                html.append("<h3>Variable que sale: ").append(leavingName).append("</h3><p>La razón mínima es θ = ")
+                StringBuilder leavingBlock = new StringBuilder("<h3>Variable que sale: ")
+                        .append(leavingName).append("</h3><p>La razón mínima es θ = ")
                         .append(minimum).append(" en la fila ").append(leaving + 1).append(", donde está la básica <b>")
                         .append(leavingName).append("</b>; es la primera variable básica que llega a 0 al aumentar ")
                         .append(names.get(entering)).append(".");
                 if (ties > 1) {
-                    html.append(" Hay empate de razones; se elige la de menor índice (Bland).");
+                    leavingBlock.append(" Hay empate de razones; se elige la de menor índice (Bland).");
                 }
                 if (minimum.isZero()) {
-                    html.append(" <b>θ = 0: iteración degenerada</b> (cambia la base, pero no la solución ni Z).");
+                    leavingBlock.append(" <b>θ = 0: iteración degenerada</b> (cambia la base, pero no la solución ni Z).");
                 }
-                html.append("</p>");
-                html.append("<h3>Pivote</h3><p>Elemento pivote = d<sub>").append(leaving + 1).append("</sub> = <b>")
+                leavingBlock.append("</p>");
+                StringBuilder pivotBlock = new StringBuilder("<h3>Pivote</h3><p>Elemento pivote = d<sub>")
+                        .append(leaving + 1).append("</sub> = <b>")
                         .append(d[leaving]).append("</b> (fila ").append(leaving + 1).append(", columna ")
                         .append(names.get(entering)).append("). Nueva base: ");
                 int[] next = basis.clone();
@@ -464,8 +479,9 @@ public final class StepByStepSolver {
                 for (int i = 0; i < m; i++) {
                     nextNames.append(i == 0 ? "" : ", ").append(names.get(next[i]));
                 }
-                html.append("{").append(nextNames).append("}. Se actualiza B⁻¹ dividiendo la fila del pivote entre ")
+                pivotBlock.append("{").append(nextNames).append("}. Se actualiza B⁻¹ dividiendo la fila del pivote entre ")
                         .append(d[leaving]).append(" y anulando d en las demás filas.</p>");
+                html.append(twoColumn(leavingBlock.toString(), pivotBlock.toString()));
                 report.pages.add(new Page(title, html.toString()));
 
                 pivot(leaving, entering, d);
@@ -477,7 +493,8 @@ public final class StepByStepSolver {
         private void appendState(StringBuilder html, Fraction[] cost, Fraction[] xB, Fraction[] y,
                 Fraction[] reduced, Fraction[] zValue, boolean[] isBasic, boolean phaseTwo, int entering,
                 String label) {
-            html.append("<h3>1. Base actual</h3><p>Variables básicas: ").append(basisNames()).append(".</p>");
+            StringBuilder baseBlock = new StringBuilder("<h3>1. Base actual</h3><p>Variables básicas: ")
+                    .append(basisNames()).append(".</p>");
             String[] rowHeads = new String[m];
             for (int i = 0; i < m; i++) {
                 rowHeads[i] = names.get(basis[i]);
@@ -492,12 +509,12 @@ public final class StepByStepSolver {
                     invCells[i][j] = binv[i][j].toString();
                 }
             }
-            html.append("<p>B⁻¹</p>").append(table("", invHeads, rowHeads, invCells));
+            baseBlock.append("<p>B⁻¹</p>").append(table("", invHeads, rowHeads, invCells));
             Object[][] valueCells = new Object[m][1];
             for (int i = 0; i < m; i++) {
                 valueCells[i][0] = xB[i].toString();
             }
-            html.append("<p>Valores de las básicas: x<sub>B</sub> = B⁻¹·b</p>")
+            baseBlock.append("<p>Valores de las básicas: x<sub>B</sub> = B⁻¹·b</p>")
                     .append(table("", List.of("x<sub>B</sub>"), rowHeads, valueCells));
 
             Fraction objectiveValue = Fraction.ZERO;
@@ -505,13 +522,15 @@ public final class StepByStepSolver {
                 objectiveValue = objectiveValue.add(cost[basis[i]].multiply(xB[i]));
             }
             if (phaseTwo) {
-                html.append("<p>Valor actual: ").append(maximize ? "Z" : "Z'").append(" = ").append(objectiveValue)
+                baseBlock.append("<p>Valor actual: ").append(maximize ? "Z" : "Z'").append(" = ").append(objectiveValue)
                         .append(maximize ? "" : "  (Z = " + objectiveValue.negate() + ")").append("</p>");
             } else {
-                html.append("<p>Valor actual de W = −(suma de artificiales) = ").append(objectiveValue).append("</p>");
+                baseBlock.append("<p>Valor actual de W = −(suma de artificiales) = ")
+                        .append(objectiveValue).append("</p>");
             }
 
-            html.append("<h3>2. Multiplicadores y costos reducidos</h3><p>y = c<sub>B</sub>·B⁻¹ = ")
+            StringBuilder costsBlock = new StringBuilder("<h3>2. Multiplicadores y costos reducidos</h3>"
+                    + "<p>y = c<sub>B</sub>·B⁻¹ = ")
                     .append(vector(y)).append("</p>");
             List<String> costHeads = List.of("c<sub>j</sub>", "z<sub>j</sub> = y·a<sub>j</sub>",
                     "c<sub>j</sub> − z<sub>j</sub>", "Estado");
@@ -526,7 +545,8 @@ public final class StepByStepSolver {
                 costCells[j][3] = isBasic[j] ? "básica" : (phaseTwo && artificial.get(j)) ? "excluida (artificial)"
                         : reduced[j].signum() > 0 ? "mejora (&gt; 0)" : "no mejora";
             }
-            html.append(table("", costHeads, costRows, costCells));
+            costsBlock.append(table("", costHeads, costRows, costCells));
+            html.append(twoColumn(baseBlock.toString(), costsBlock.toString()));
 
             html.append("<h3>3. Tablero equivalente</h3><p>Fila i = B⁻¹·[A | b]; última fila = c<sub>j</sub> − z<sub>j</sub> "
                     + "y el valor del objetivo.</p>");
@@ -622,15 +642,20 @@ public final class StepByStepSolver {
 
         private Report finishInfeasible(Fraction sumArtificial, Fraction[] xB) {
             StringBuilder html = new StringBuilder("<h2>Resultado: problema infactible</h2>");
-            html.append("<p>La Fase I terminó con W = −").append(sumArtificial).append(" &lt; 0: no se pudo "
-                    + "anular la suma de artificiales. Las siguientes quedan positivas en el óptimo de la Fase I:</p><ul>");
+            StringBuilder explanation = new StringBuilder("<h3>Conclusión</h3><p>La Fase I terminó con W = −")
+                    .append(sumArtificial).append(" &lt; 0: no se pudo "
+                    + "anular la suma de artificiales.</p>");
+            StringBuilder artificialValues = new StringBuilder("<h3>Variables artificiales positivas</h3><ul>");
             for (int i = 0; i < m; i++) {
                 if (artificial.get(basis[i]) && xB[i].signum() > 0) {
-                    html.append("<li>").append(names.get(basis[i])).append(" = ").append(xB[i]).append("</li>");
+                    artificialValues.append("<li>").append(names.get(basis[i])).append(" = ")
+                            .append(xB[i]).append("</li>");
                 }
             }
-            html.append("</ul><p><b>El modelo no tiene solución factible</b>: las restricciones son "
+            artificialValues.append("</ul>");
+            explanation.append("<p><b>El modelo no tiene solución factible</b>: las restricciones son "
                     + "contradictorias entre sí.</p>");
+            html.append(twoColumn(explanation.toString(), artificialValues.toString()));
             report.pages.add(new Page("Resultado", html.toString()));
             report.status = Status.INFEASIBLE;
             return report;
@@ -638,13 +663,17 @@ public final class StepByStepSolver {
 
         private Report finishUnbounded() {
             StringBuilder html = new StringBuilder("<h2>Resultado: solución no acotada</h2>");
-            html.append("<p>Existe una dirección de crecimiento sin límite que mejora el objetivo y mantiene "
+            String explanation = "<h3>Conclusión</h3><p>Existe una dirección de crecimiento sin límite que mejora "
+                    + "el objetivo y mantiene "
                     + "la factibilidad. <b>La función objetivo no está acotada</b>, por lo tanto no existe un "
-                    + "óptimo finito.</p>");
+                    + "óptimo finito.</p>";
+            String direction = "<h3>Dirección factible</h3>";
             if (unboundedDirection != null) {
-                html.append("<p>Punto de partida: x = ").append(vector(unboundedFrom)).append("<br>Dirección: Δx = ")
-                        .append(vector(unboundedDirection)).append("<br>Puntos factibles: x + t·Δx, t ≥ 0.</p>");
+                direction += "<p>Punto de partida: x = " + vector(unboundedFrom)
+                        + "<br>Dirección: Δx = " + vector(unboundedDirection)
+                        + "<br>Puntos factibles: x + t·Δx, t ≥ 0.</p>";
             }
+            html.append(twoColumn(explanation, direction));
             report.pages.add(new Page("Resultado", html.toString()));
             report.status = Status.UNBOUNDED;
             return report;
@@ -687,8 +716,7 @@ public final class StepByStepSolver {
                 variableRows[j] = names.get(j);
                 variableCells[j][0] = x[j].toStringWithDecimal();
             }
-            html.append(table("Variable", List.of("Valor"), variableRows, variableCells));
-            html.append("<p><b>Z = ").append(z.toStringWithDecimal()).append("</b></p>");
+            String variableTable = table("Variable", List.of("Valor"), variableRows, variableCells);
             String[] slackRows = new String[m];
             Object[][] slackCells = new Object[m][2];
             for (int i = 0; i < m; i++) {
@@ -699,7 +727,12 @@ public final class StepByStepSolver {
                 slackCells[i][1] = slacks[i].toStringWithDecimal()
                         + (slacks[i].isZero() && relation != SimplexRevisadoSolver.Relation.EQUAL ? " (activa)" : "");
             }
-            html.append(table("", List.of("Tipo", "Valor"), slackRows, slackCells));
+            String slackTable = table("", List.of("Tipo", "Valor"), slackRows, slackCells);
+            html.append("<table width='100%' border='0' cellspacing='0' cellpadding='10'><tr>"
+                    + "<td align='center' bgcolor='#E8F2FD'><h2>Z = ")
+                    .append(z.toStringWithDecimal()).append("</h2></td></tr></table>");
+            html.append(twoColumn("<h3>Variables óptimas</h3>" + variableTable,
+                    "<h3>Holguras y excesos</h3>" + slackTable));
 
             if (report.degenerate) {
                 html.append("<h3>Degeneración</h3><p>La solución es <b>degenerada</b>: la variable básica ")
@@ -857,7 +890,8 @@ public final class StepByStepSolver {
         }
 
         private static String table(String corner, List<String> columnHeads, String[] rowHeads, Object[][] cells) {
-            StringBuilder html = new StringBuilder("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
+            StringBuilder html = new StringBuilder(
+                    "<table align=\"center\" border=\"1\" cellspacing=\"0\" cellpadding=\"4\">");
             html.append("<tr bgcolor=\"#E8F2FD\"><th>").append(corner).append("</th>");
             for (String head : columnHeads) {
                 html.append("<th>").append(head).append("</th>");
@@ -876,6 +910,13 @@ public final class StepByStepSolver {
                 html.append("</tr>");
             }
             return html.append("</table>").toString();
+        }
+
+        private static String twoColumn(String left, String right) {
+            return "<table width='100%' border='0' cellspacing='8' cellpadding='8'><tr>"
+                    + "<td width='50%' valign='top' bgcolor='#F4F8FC'>" + left + "</td>"
+                    + "<td width='50%' valign='top' bgcolor='#F4F8FC'>" + right + "</td>"
+                    + "</tr></table>";
         }
 
         private static Fraction[][] identity(int size) {

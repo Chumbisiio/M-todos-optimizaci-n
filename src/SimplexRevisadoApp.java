@@ -9,12 +9,16 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.print.PrinterException;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
@@ -25,6 +29,9 @@ import javax.swing.JTable;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 
@@ -62,16 +69,22 @@ public class SimplexRevisadoApp {
     private final JLabel objectiveValue = new JLabel("—");
     private final JLabel variablesValue = new JLabel("x1: —     x2: —");
     private final JLabel solutionDetails = new JLabel(
-            "<html><div style='text-align:center'>La solución óptima y las holguras o excesos<br>"
-                    + "de cada restricción aparecerán en esta sección.</div></html>",
+            "<html><div style='text-align:center'>Resuelva el modelo para ver las holguras y excesos.</div></html>",
             SwingConstants.CENTER);
+    private final JPanel slackCardsPanel = new JPanel(new GridBagLayout());
+    private final JPanel directDetailsPanel = new JPanel(new BorderLayout(0, 10));
     private final JComboBox<String> solveMode = new JComboBox<>(new String[] {"Solución directa", "Paso a paso"});
     private final StepByStepPanel stepPanel = new StepByStepPanel();
+    private final JButton exportPdfButton = new JButton("Exportar PDF");
+    private JFrame mainFrame;
     private JTabbedPane resultTabs;
+    private JPanel solutionTab;
+    private JPanel solutionSummary;
     private final JPanel graphTab = new JPanel(new BorderLayout());
     private final JPanel sensitivityTab = new JPanel(new BorderLayout());
     private double[] lastObjective;
     private List<SimplexRevisadoSolver.Constraint> lastConstraints;
+    private StepByStepSolver.Report lastStepReport;
 
     /** Inicia la interfaz gráfica Swing desde el hilo de eventos correspondiente. */
     public static void main(String[] args) {
@@ -108,13 +121,13 @@ public class SimplexRevisadoApp {
 
     /** Abre la ventana principal. */
     private void show() {
-        JFrame frame = new JFrame("Simplex Revisado | Programación Lineal");
-        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        frame.setMinimumSize(new Dimension(1200, 780));
-        frame.setContentPane(buildContent());
-        frame.pack();
-        frame.setLocationRelativeTo(null);
-        frame.setVisible(true);
+        mainFrame = new JFrame("Simplex Revisado | Programación Lineal");
+        mainFrame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        mainFrame.setMinimumSize(new Dimension(1200, 780));
+        mainFrame.setContentPane(buildContent());
+        mainFrame.pack();
+        mainFrame.setLocationRelativeTo(null);
+        mainFrame.setVisible(true);
     }
 
     /** Construye la composición general: encabezado, área de trabajo y barra de estado. */
@@ -146,7 +159,29 @@ public class SimplexRevisadoApp {
         title.setForeground(Color.WHITE);
         title.setFont(title.getFont().deriveFont(Font.BOLD, 22f));
         header.add(title, BorderLayout.WEST);
+
+        JPanel fileActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        fileActions.setOpaque(false);
+        JButton loadButton = new JButton("Cargar JSON");
+        JButton saveButton = new JButton("Guardar JSON");
+        styleHeaderButton(loadButton);
+        styleHeaderButton(saveButton);
+        styleHeaderButton(exportPdfButton);
+        exportPdfButton.setEnabled(false);
+        loadButton.addActionListener(event -> loadProblem());
+        saveButton.addActionListener(event -> saveProblem());
+        exportPdfButton.addActionListener(event -> exportPdf());
+        fileActions.add(loadButton);
+        fileActions.add(saveButton);
+        fileActions.add(exportPdfButton);
+        header.add(fileActions, BorderLayout.EAST);
         return header;
+    }
+
+    private void styleHeaderButton(JButton button) {
+        button.setBackground(PALE_BLUE);
+        button.setForeground(NAVY);
+        button.setFocusPainted(false);
     }
 
     /** Construye el formulario para ingresar objetivo, coeficientes y restricciones. */
@@ -165,6 +200,24 @@ public class SimplexRevisadoApp {
 
         addFormRow(form, c, 0, "Objetivo", objectiveType);
         addFormRow(form, c, 1, "Coeficientes de Z", objectiveCoefficients);
+        objectiveType.addActionListener(event -> invalidateStepReport());
+        objectiveCoefficients.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent event) {
+                invalidateStepReport();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent event) {
+                invalidateStepReport();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent event) {
+                invalidateStepReport();
+            }
+        });
+        constraintsModel.addTableModelListener(event -> invalidateStepReport());
         objectiveCoefficients.setToolTipText("Ingrese c1, ..., cn en el orden x1, ..., xn.");
         JPanel variableControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         variableControls.setOpaque(false);
@@ -208,11 +261,9 @@ public class SimplexRevisadoApp {
         updateConstraintsViewport();
         c.gridy = 4;
         c.insets = new Insets(0, 0, 2, 0);
-        c.fill = GridBagConstraints.BOTH;
-        c.weighty = 1;
-        form.add(constraintsScroll, c);
         c.fill = GridBagConstraints.HORIZONTAL;
         c.weighty = 0;
+        form.add(constraintsScroll, c);
 
         JButton addConstraint = new JButton("+ Agregar restricción");
         addConstraint.setBackground(PALE_BLUE);
@@ -256,16 +307,15 @@ public class SimplexRevisadoApp {
         return panel;
     }
 
-    /** Crea el panel derecho que contiene resumen, gráfica y sensibilidad. */
+    /** Crea el panel derecho con la solución, la gráfica y la sensibilidad. */
     private JPanel buildResultsPanel() {
         JPanel panel = cardPanel();
         panel.setLayout(new BorderLayout(0, 12));
-        panel.add(sectionHeading("Resultados", "Resumen, paso a paso, gráfica y sensibilidad."), BorderLayout.NORTH);
+        panel.add(sectionHeading("Resultados", "Resumen y proceso en una sola vista."), BorderLayout.NORTH);
 
         JTabbedPane tabs = new JTabbedPane();
         resultTabs = tabs;
-        tabs.addTab("Resumen", buildSummaryTab());
-        tabs.addTab("Paso a paso", stepPanel);
+        tabs.addTab("Solución", buildSolutionTab());
         graphTab.add(buildPlaceholderTab("La región factible y los vértices aparecerán al resolver."), BorderLayout.CENTER);
         sensitivityTab.add(buildPlaceholderTab("Los precios sombra y rangos aparecerán al resolver."), BorderLayout.CENTER);
         tabs.addTab("Gráfica", graphTab);
@@ -274,22 +324,55 @@ public class SimplexRevisadoApp {
         return panel;
     }
 
-    /** Construye las tarjetas que muestran estado, objetivo y variables óptimas. */
-    private JPanel buildSummaryTab() {
-        JPanel summary = new JPanel(new BorderLayout(0, 12));
-        summary.setBackground(Color.WHITE);
-        summary.setBorder(BorderFactory.createEmptyBorder(16, 12, 12, 12));
+    /** Combina el resumen compacto con el navegador del proceso simplex. */
+    private JPanel buildSolutionTab() {
+        solutionTab = new JPanel(new BorderLayout(0, 8));
+        solutionTab.setBackground(Color.WHITE);
+        solutionTab.setBorder(BorderFactory.createEmptyBorder(8, 8, 4, 8));
+
+        solutionSummary = new JPanel(new BorderLayout(0, 6));
+        solutionSummary.setBackground(Color.WHITE);
+        solutionSummary.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
 
         JPanel metrics = new JPanel(new GridBagLayout());
         metrics.setOpaque(false);
         addMetric(metrics, 0, "Estado", stateValue);
         addMetric(metrics, 1, "Valor de Z", objectiveValue);
         addMetric(metrics, 2, "Variables", variablesValue);
-        summary.add(metrics, BorderLayout.NORTH);
+        solutionSummary.add(metrics, BorderLayout.NORTH);
 
         solutionDetails.setForeground(MUTED);
-        summary.add(solutionDetails, BorderLayout.CENTER);
-        return summary;
+        solutionDetails.setBorder(BorderFactory.createEmptyBorder(8, 8, 12, 8));
+        JLabel slackHeading = new JLabel("Holguras y excesos por restricción");
+        slackHeading.setForeground(NAVY);
+        slackHeading.setFont(slackHeading.getFont().deriveFont(Font.BOLD, 18f));
+        slackCardsPanel.setBackground(Color.WHITE);
+        JScrollPane cardsScroll = new JScrollPane(slackCardsPanel);
+        cardsScroll.setBorder(BorderFactory.createEmptyBorder());
+        cardsScroll.getVerticalScrollBar().setUnitIncrement(18);
+        directDetailsPanel.setBackground(Color.WHITE);
+        directDetailsPanel.setBorder(BorderFactory.createEmptyBorder(10, 4, 4, 4));
+        directDetailsPanel.add(slackHeading, BorderLayout.NORTH);
+        directDetailsPanel.add(cardsScroll, BorderLayout.CENTER);
+        directDetailsPanel.add(solutionDetails, BorderLayout.SOUTH);
+        updateSolutionLayout(false);
+        return solutionTab;
+    }
+
+    /** Usa el resumen completo en modo directo y un resumen compacto junto a los pasos en el otro modo. */
+    private void updateSolutionLayout(boolean showSteps) {
+        solutionTab.removeAll();
+        if (showSteps) {
+            solutionSummary.setPreferredSize(new Dimension(0, 110));
+            solutionTab.add(solutionSummary, BorderLayout.NORTH);
+            solutionTab.add(stepPanel, BorderLayout.CENTER);
+        } else {
+            solutionSummary.setPreferredSize(null);
+            solutionTab.add(solutionSummary, BorderLayout.NORTH);
+            solutionTab.add(directDetailsPanel, BorderLayout.CENTER);
+        }
+        solutionTab.revalidate();
+        solutionTab.repaint();
     }
 
     /** Crea un mensaje centrado para una pestaña que todavía no tiene resultados. */
@@ -467,10 +550,9 @@ public class SimplexRevisadoApp {
             return;
         }
         int headerHeight = constraintsTable.getTableHeader().getPreferredSize().height;
-        int tableHeight = constraintsViewportHeight(
-                constraintsModel.getRowCount(), constraintsTable.getRowHeight(), headerHeight);
+        int tableHeight = constraintsViewportHeight(constraintsTable.getRowHeight(), headerHeight);
         constraintsScroll.setPreferredSize(new Dimension(405, tableHeight));
-        constraintsScroll.setMinimumSize(new Dimension(405, Math.max(150, tableHeight)));
+        constraintsScroll.setMinimumSize(new Dimension(405, tableHeight));
         constraintsScroll.revalidate();
         constraintsScroll.repaint();
     }
@@ -479,10 +561,9 @@ public class SimplexRevisadoApp {
         constraintsCountLabel.setText("Restricciones (" + constraintsModel.getRowCount() + ")");
     }
 
-    /** Calcula la altura visible de restricciones, limitada a ocho filas antes del scroll. */
-    static int constraintsViewportHeight(int rowCount, int rowHeight, int headerHeight) {
-        int visibleRows = Math.max(1, Math.min(rowCount, 8));
-        return headerHeight + visibleRows * rowHeight + 8;
+    /** Reserva ocho filas visibles; las adicionales se consultan con desplazamiento. */
+    static int constraintsViewportHeight(int rowHeight, int headerHeight) {
+        return headerHeight + 8 * rowHeight + 8;
     }
 
     /** Agrega una restricción y desplaza la tabla hasta la nueva fila. */
@@ -504,55 +585,28 @@ public class SimplexRevisadoApp {
 
     /** Lee el modelo ingresado, ejecuta el simplex y actualiza los resultados o muestra errores. */
     private void solveProblem() {
+        invalidateStepReport();
         try {
-            if (constraintsTable.isEditing() && !constraintsTable.getCellEditor().stopCellEditing()) {
-                throw new IllegalArgumentException("Termine de editar la restricción antes de resolver.");
-            }
-            if (constraintsModel.getRowCount() == 0) {
-                throw new IllegalArgumentException("Agregue al menos una restricción antes de resolver.");
-            }
-            double[] objective = parseCoefficients(
-                    objectiveCoefficients.getText(), variableCount, "coeficientes de Z");
-            java.util.List<SimplexRevisadoSolver.Constraint> constraints = new java.util.ArrayList<>();
-            for (int row = 0; row < constraintsModel.getRowCount(); row++) {
-                double[] coefficients = new double[variableCount];
-                for (int column = 0; column < coefficients.length; column++) {
-                    Object cell = constraintsModel.getValueAt(row, column);
-                    coefficients[column] = parseNumber(cell, "coeficiente de la restricción " + (row + 1));
-                }
-                Object relationCell = constraintsModel.getValueAt(row, variableCount);
-                if (relationCell == null) {
-                    throw new IllegalArgumentException("Seleccione una relación para la restricción " + (row + 1) + ".");
-                }
-                SimplexRevisadoSolver.Relation relation;
-                String relationText = relationCell.toString().trim();
-                if ("<=".equals(relationText)) {
-                    relation = SimplexRevisadoSolver.Relation.LESS_OR_EQUAL;
-                } else if (">=".equals(relationText)) {
-                    relation = SimplexRevisadoSolver.Relation.GREATER_OR_EQUAL;
-                } else if ("=".equals(relationText)) {
-                    relation = SimplexRevisadoSolver.Relation.EQUAL;
-                } else {
-                    throw new IllegalArgumentException("Relación inválida en la restricción " + (row + 1) + ".");
-                }
-                double rhs = parseNumber(constraintsModel.getValueAt(row, variableCount + 1),
-                        "lado derecho de la restricción " + (row + 1));
-                constraints.add(new SimplexRevisadoSolver.Constraint(coefficients, relation, rhs));
-            }
-
-            boolean maximize = objectiveType.getSelectedIndex() == 0;
+            ProblemInput input = readProblemFromForm();
             SimplexRevisadoSolver.Result result =
-                    SimplexRevisadoSolver.solve(objective, maximize, constraints);
-            lastObjective = objective.clone();
-            lastConstraints = new ArrayList<>(constraints);
-            StepByStepSolver.Report report = StepByStepSolver.solve(objective, maximize, constraints);
+                    SimplexRevisadoSolver.solve(input.objective, input.maximize, input.constraints);
+            lastObjective = input.objective.clone();
+            lastConstraints = new ArrayList<>(input.constraints);
+            StepByStepSolver.Report report = solveMode.getSelectedIndex() == 1
+                    ? StepByStepSolver.solve(input.objective, input.maximize, input.constraints) : null;
+            if (report != null) {
+                lastStepReport = report;
+                exportPdfButton.setEnabled(true);
+            }
             displayResult(result, report);
             if (solveMode.getSelectedIndex() == 1) {
                 stepPanel.showReport(report);
-                resultTabs.setSelectedComponent(stepPanel);
+                updateSolutionLayout(true);
+                resultTabs.setSelectedIndex(0);
             } else {
                 stepPanel.showMessage("Está en modo <b>Solución directa</b>. Cambie a <b>Paso a paso</b> y "
                         + "vuelva a resolver para ver la forma estándar y cada iteración.");
+                updateSolutionLayout(false);
                 resultTabs.setSelectedIndex(0);
             }
         } catch (IllegalArgumentException | IllegalStateException exception) {
@@ -562,15 +616,218 @@ public class SimplexRevisadoApp {
         }
     }
 
+    private ProblemInput readProblemFromForm() {
+        if (constraintsTable.isEditing() && !constraintsTable.getCellEditor().stopCellEditing()) {
+            throw new IllegalArgumentException("Termine de editar la restricción antes de continuar.");
+        }
+        if (constraintsModel.getRowCount() == 0) {
+            throw new IllegalArgumentException("Agregue al menos una restricción antes de continuar.");
+        }
+        double[] objective = parseCoefficients(
+                objectiveCoefficients.getText(), variableCount, "coeficientes de Z");
+        List<SimplexRevisadoSolver.Constraint> constraints = new ArrayList<>();
+        for (int row = 0; row < constraintsModel.getRowCount(); row++) {
+            double[] coefficients = new double[variableCount];
+            for (int column = 0; column < coefficients.length; column++) {
+                coefficients[column] = parseNumber(constraintsModel.getValueAt(row, column),
+                        "coeficiente de la restricción " + (row + 1));
+            }
+            Object relationCell = constraintsModel.getValueAt(row, variableCount);
+            if (relationCell == null) {
+                throw new IllegalArgumentException("Seleccione una relación para la restricción " + (row + 1) + ".");
+            }
+            SimplexRevisadoSolver.Relation relation;
+            String relationText = relationCell.toString().trim();
+            if ("<=".equals(relationText)) {
+                relation = SimplexRevisadoSolver.Relation.LESS_OR_EQUAL;
+            } else if (">=".equals(relationText)) {
+                relation = SimplexRevisadoSolver.Relation.GREATER_OR_EQUAL;
+            } else if ("=".equals(relationText)) {
+                relation = SimplexRevisadoSolver.Relation.EQUAL;
+            } else {
+                throw new IllegalArgumentException("Relación inválida en la restricción " + (row + 1) + ".");
+            }
+            double rhs = parseNumber(constraintsModel.getValueAt(row, variableCount + 1),
+                    "lado derecho de la restricción " + (row + 1));
+            constraints.add(new SimplexRevisadoSolver.Constraint(coefficients, relation, rhs));
+        }
+        return new ProblemInput(objectiveType.getSelectedIndex() == 0, objective, constraints);
+    }
+
+    private void saveProblem() {
+        ProblemInput input;
+        try {
+            input = readProblemFromForm();
+        } catch (IllegalArgumentException exception) {
+            JOptionPane.showMessageDialog(mainFrame, exception.getMessage(),
+                    "No se pudo guardar el problema", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Guardar problema");
+        chooser.setFileFilter(new FileNameExtensionFilter("Problemas JSON (*.json)", "json"));
+        chooser.setSelectedFile(new java.io.File("problema.json"));
+        if (chooser.showSaveDialog(mainFrame) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        Path path = withJsonExtension(chooser.getSelectedFile().toPath());
+        try {
+            ProblemJsonService.save(path, input.maximize, input.objective, input.constraints);
+            statusLabel.setText(" Problema guardado en " + path.getFileName() + ".");
+        } catch (IOException | IllegalArgumentException exception) {
+            JOptionPane.showMessageDialog(mainFrame, exception.getMessage(),
+                    "No se pudo guardar el problema", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void loadProblem() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Cargar problema");
+        chooser.setFileFilter(new FileNameExtensionFilter("Problemas JSON (*.json)", "json"));
+        if (chooser.showOpenDialog(mainFrame) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        try {
+            ProblemJsonService.ProblemData problem =
+                    ProblemJsonService.load(chooser.getSelectedFile().toPath());
+            applyProblem(problem);
+            statusLabel.setText(" Problema cargado desde " + chooser.getSelectedFile().getName() + ".");
+        } catch (IOException | IllegalArgumentException exception) {
+            JOptionPane.showMessageDialog(mainFrame, exception.getMessage(),
+                    "No se pudo cargar el problema", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void applyProblem(ProblemJsonService.ProblemData problem) {
+        if (constraintsTable.isEditing() && !constraintsTable.getCellEditor().stopCellEditing()) {
+            throw new IllegalArgumentException("Termine de editar la restricción antes de cargar el problema.");
+        }
+        double[] objective = problem.getObjective();
+        updateVariableCount(objective.length);
+        objectiveType.setSelectedIndex(problem.isMaximize() ? 0 : 1);
+        objectiveCoefficients.setText(joinNumbers(objective));
+
+        List<SimplexRevisadoSolver.Constraint> constraints = problem.getConstraints();
+        Object[][] rows = new Object[constraints.size()][objective.length + 2];
+        for (int row = 0; row < constraints.size(); row++) {
+            SimplexRevisadoSolver.Constraint constraint = constraints.get(row);
+            double[] coefficients = constraint.getCoefficients();
+            for (int variable = 0; variable < objective.length; variable++) {
+                rows[row][variable] = Double.toString(coefficients[variable]);
+            }
+            rows[row][objective.length] = relationText(constraint.getRelation());
+            rows[row][objective.length + 1] = Double.toString(constraint.getRhs());
+        }
+        String[] columnNames = new String[objective.length + 2];
+        for (int variable = 0; variable < objective.length; variable++) {
+            columnNames[variable] = "x" + (variable + 1);
+        }
+        columnNames[objective.length] = "Relación";
+        columnNames[objective.length + 1] = "Lado derecho";
+        constraintsModel.setDataVector(rows, columnNames);
+        configureConstraintColumns();
+        updateConstraintCountLabel();
+        updateConstraintsViewport();
+        constraintsTable.clearSelection();
+        clearResults();
+    }
+
+    private void clearResults() {
+        lastStepReport = null;
+        exportPdfButton.setEnabled(false);
+        lastObjective = null;
+        lastConstraints = null;
+        setSummary("Sin resolver", "—", "—",
+                "<html><div style='text-align:center'>Resuelva el modelo para ver los resultados.</div></html>");
+        updateSlackCards(new double[0]);
+        stepPanel.showMessage("Seleccione un modo y pulse «Resolver modelo» para ver los resultados.");
+        updateSolutionLayout(solveMode.getSelectedIndex() == 1);
+        graphTab.removeAll();
+        graphTab.add(buildPlaceholderTab("La región factible y los vértices aparecerán al resolver."),
+                BorderLayout.CENTER);
+        sensitivityTab.removeAll();
+        sensitivityTab.add(buildPlaceholderTab("Los precios sombra y rangos aparecerán al resolver."),
+                BorderLayout.CENTER);
+        graphTab.revalidate();
+        sensitivityTab.revalidate();
+        resultTabs.setSelectedIndex(0);
+    }
+
+    private void exportPdf() {
+        if (lastStepReport == null) {
+            JOptionPane.showMessageDialog(mainFrame,
+                    "Resuelva el problema en modo paso a paso antes de exportar.",
+                    "No hay solución paso a paso", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        try {
+            if (PdfExportService.export(lastStepReport.getPages())) {
+                statusLabel.setText(" Reporte enviado a la impresora PDF del sistema.");
+            }
+        } catch (PrinterException | IllegalArgumentException exception) {
+            JOptionPane.showMessageDialog(mainFrame, exception.getMessage(),
+                    "No se pudo exportar el PDF", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void invalidateStepReport() {
+        lastStepReport = null;
+        if (exportPdfButton != null) {
+            exportPdfButton.setEnabled(false);
+        }
+    }
+
+    private static Path withJsonExtension(Path path) {
+        String fileName = path.getFileName().toString();
+        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".json")) {
+            return path.resolveSibling(fileName + ".json");
+        }
+        return path;
+    }
+
+    private static String joinNumbers(double[] values) {
+        StringBuilder text = new StringBuilder();
+        for (int index = 0; index < values.length; index++) {
+            text.append(index == 0 ? "" : ", ").append(Double.toString(values[index]));
+        }
+        return text.toString();
+    }
+
+    private static String relationText(SimplexRevisadoSolver.Relation relation) {
+        if (relation == SimplexRevisadoSolver.Relation.LESS_OR_EQUAL) {
+            return "<=";
+        }
+        if (relation == SimplexRevisadoSolver.Relation.GREATER_OR_EQUAL) {
+            return ">=";
+        }
+        return "=";
+    }
+
+    private static final class ProblemInput {
+        private final boolean maximize;
+        private final double[] objective;
+        private final List<SimplexRevisadoSolver.Constraint> constraints;
+
+        private ProblemInput(boolean maximize, double[] objective,
+                List<SimplexRevisadoSolver.Constraint> constraints) {
+            this.maximize = maximize;
+            this.objective = objective;
+            this.constraints = constraints;
+        }
+    }
+
     /** Presenta el estado óptimo, las variables, el objetivo y las holguras obtenidos. */
     private void displayResult(SimplexRevisadoSolver.Result result, StepByStepSolver.Report report) {
         updateAnalysisTabs(result);
         if (result.getStatus() == SimplexRevisadoSolver.Status.INFEASIBLE) {
+            updateSlackCards(new double[0]);
             setSummary("Infactible", "—", "—", "El modelo no tiene solución factible.");
             statusLabel.setText(" El modelo no tiene solución factible.");
             return;
         }
         if (result.getStatus() == SimplexRevisadoSolver.Status.UNBOUNDED) {
+            updateSlackCards(new double[0]);
             setSummary("No acotado", "—", "—", "La función objetivo puede mejorar sin límite.");
             statusLabel.setText(" La solución no está acotada.");
             return;
@@ -592,26 +849,77 @@ public class SimplexRevisadoApp {
         variableText.append("</div></html>");
         StringBuilder details = new StringBuilder("<html><div style='text-align:center'>");
         double[] slacks = result.getConstraintSlacks();
-        for (int row = 0; row < slacks.length; row++) {
-            String kind = "<=".equals(constraintsModel.getValueAt(row, variableCount))
-                    ? "Holgura" : ">=".equals(constraintsModel.getValueAt(row, variableCount))
-                            ? "Exceso" : "Igualdad";
-            details.append(kind).append(" restricción ").append(row + 1).append(": ")
-                    .append(format(slacks[row])).append("<br>");
-        }
-        if (report.getAlternativeVertex() != null) {
+        updateSlackCards(slacks);
+        if (report != null && report.getAlternativeVertex() != null) {
             details.append("<br><b>Hay óptimos múltiples.</b> Otro vértice óptimo: (");
             Fraction[] alternative = report.getAlternativeVertex();
             for (int index = 0; index < alternative.length; index++) {
                 details.append(index == 0 ? "" : ", ").append(alternative[index]);
             }
             details.append(") con el mismo Z; todo el segmento entre ambos es óptimo.<br>");
-        } else if (report.hasUnboundedOptimalSet()) {
+        } else if (report != null && report.hasUnboundedOptimalSet()) {
             details.append("<br><b>Hay óptimos múltiples:</b> existe un rayo de soluciones óptimas.<br>");
+        } else if (result.hasMultipleOptima()) {
+            details.append("El modelo tiene más de una solución óptima.<br>");
+        } else {
+            details.append("Las tarjetas muestran el valor de holgura o exceso de cada restricción.<br>");
         }
         details.append("</div></html>");
         setSummary(state, format(result.getObjectiveValue()), variableText.toString(), details.toString());
         statusLabel.setText(" Solución calculada con simplex revisado.");
+    }
+
+    /** Muestra cada holgura o exceso en una tarjeta que se expande al espacio disponible. */
+    private void updateSlackCards(double[] slacks) {
+        slackCardsPanel.removeAll();
+        int columns = Math.min(2, slacks.length);
+        for (int row = 0; row < slacks.length; row++) {
+            String relation = constraintsModel.getValueAt(row, variableCount).toString();
+            String kind = "<=".equals(relation) ? "Holgura"
+                    : ">=".equals(relation) ? "Exceso" : "Igualdad";
+            boolean inequality = "<=".equals(relation) || ">=".equals(relation);
+            boolean active = inequality && Math.abs(slacks[row]) <= 1e-8;
+
+            JPanel card = new JPanel(new BorderLayout(0, 7));
+            card.setBackground(active ? PALE_BLUE : new Color(250, 252, 255));
+            card.setBorder(BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(active ? BLUE : BORDER),
+                    BorderFactory.createEmptyBorder(14, 16, 14, 16)));
+            JLabel title = new JLabel("Restricción " + (row + 1) + " · " + kind,
+                    SwingConstants.CENTER);
+            title.setForeground(MUTED);
+            title.setFont(title.getFont().deriveFont(Font.BOLD, 15f));
+            JLabel value = new JLabel(format(slacks[row]), SwingConstants.CENTER);
+            value.setForeground(NAVY);
+            value.setFont(value.getFont().deriveFont(Font.BOLD, 27f));
+            String statusText;
+            if (!inequality) {
+                statusText = "Ecuación satisfecha";
+            } else if (active) {
+                statusText = "Restricción activa";
+            } else {
+                statusText = "<=".equals(relation) ? "Holgura disponible" : "Exceso disponible";
+            }
+            JLabel status = new JLabel(statusText, SwingConstants.CENTER);
+            status.setForeground(active ? BLUE : MUTED);
+            card.add(title, BorderLayout.NORTH);
+            card.add(value, BorderLayout.CENTER);
+            card.add(status, BorderLayout.SOUTH);
+            card.setPreferredSize(new Dimension(180, 130));
+
+            GridBagConstraints c = new GridBagConstraints();
+            c.gridx = row % columns;
+            c.gridy = row / columns;
+            c.gridwidth = row == slacks.length - 1 && slacks.length % columns == 1
+                    ? columns : 1;
+            c.weightx = 1;
+            c.weighty = 1;
+            c.fill = GridBagConstraints.BOTH;
+            c.insets = new Insets(8, 8, 8, 8);
+            slackCardsPanel.add(card, c);
+        }
+        slackCardsPanel.revalidate();
+        slackCardsPanel.repaint();
     }
 
     /** Actualiza las pestañas de región factible y análisis de sensibilidad. */

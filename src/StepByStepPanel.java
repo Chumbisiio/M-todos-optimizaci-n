@@ -11,7 +11,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 
-/** Pestaña "Paso a paso": navegador de páginas (anterior / siguiente / saltar a una iteración). */
+/** Navegador del proceso simplex (anterior / siguiente / saltar a una iteración). */
 public class StepByStepPanel extends JPanel {
     private static final Color NAVY = new Color(28, 48, 74);
     private static final Color BLUE = new Color(35, 111, 190);

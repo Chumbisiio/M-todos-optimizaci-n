@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")"
 rm -rf out && mkdir -p out
-javac -encoding UTF-8 --release 11 -d out src/*.java test/*.java
+javac -encoding UTF-8 --release 11 -d out src/*.java
 echo "Compilación terminada: out/"

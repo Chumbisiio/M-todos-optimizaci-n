@@ -60,6 +60,9 @@ public final class FeasibleRegionChart extends JPanel {
         if (result.getStatus() != SimplexRevisadoSolver.Status.INFEASIBLE) {
             drawRegion(g, clippedRegion(xMax, yMax), left, top, right, bottom, xMax, yMax);
         }
+        if (result.getStatus() == SimplexRevisadoSolver.Status.OPTIMAL) {
+            drawObjectiveLine(g, left, top, right, bottom, xMax, yMax);
+        }
         drawConstraints(g, left, top, right, bottom, xMax, yMax);
         drawAxes(g, left, top, right, bottom);
 
@@ -67,9 +70,6 @@ public final class FeasibleRegionChart extends JPanel {
             drawMessage(g, "El modelo es infactible: no existe región factible.");
         } else {
             drawVertices(g, findVertices(), left, top, right, bottom, xMax, yMax);
-            if (result.getStatus() == SimplexRevisadoSolver.Status.OPTIMAL) {
-                drawObjectiveLine(g, left, top, right, bottom, xMax, yMax);
-            }
             String note = isRegionUnbounded()
                     ? "Región no acotada; se muestra una ventana recortada."
                     : result.getStatus() == SimplexRevisadoSolver.Status.UNBOUNDED
@@ -190,7 +190,7 @@ public final class FeasibleRegionChart extends JPanel {
             }
             g.setColor(NAVY);
             g.fillOval(x - 4, y - 4, 8, 8);
-            g.setColor(new Color(255, 255, 255, 230));
+            g.setColor(Color.WHITE);
             g.fillRoundRect(bounds.x, bounds.y, bounds.width, bounds.height, 8, 8);
             g.setColor(new Color(190, 204, 219));
             g.drawRoundRect(bounds.x, bounds.y, bounds.width, bounds.height, 8, 8);
