@@ -60,7 +60,7 @@ public class SimplexRevisadoApp {
     private final JTable constraintsTable = new JTable(constraintsModel);
     private JScrollPane constraintsScroll;
     private final JLabel constraintsCountLabel = new JLabel("Restricciones (3)");
-    private final JLabel statusLabel = new JLabel(" Por: Juan Esteban Agudelo, Jerónimo Betancur, Juan Manuel Ocpampo ");
+    private final JLabel statusLabel = new JLabel(" Por: Juan Esteban Agudelo, Jerónimo Betancur, Juan Manuel Ocampo ");
     private final JComboBox<String> objectiveType = new JComboBox<>(new String[] {"Maximizar", "Minimizar"});
     private final javax.swing.JTextField objectiveCoefficients = textField("50, 80");
     private final JLabel variableCountLabel = new JLabel("n = 2 (x ≥ 0)");
